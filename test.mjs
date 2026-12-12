@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { parseSSE, extractDelta, extractError, buildRequest } from './providers.js';
 import { md } from './markdown.js';
+import { toPrompt, parseModel, claudeLine } from './bridge.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
 let r = parseSSE('data: {"a":1}\n\ndata: [DONE]\ndata: {"b"');
@@ -45,5 +46,17 @@ assert.ok(md('```html\n<b>hi</b>\n```').includes('data-lang="html"><code>&lt;b&g
 assert.ok(md('**b** and `c`').includes('<strong>b</strong>'));
 assert.ok(md('- a\n- b').startsWith('<ul><li>a</li><li>b</li></ul>'));
 assert.ok(md('"q" & \'s\'').includes('&quot;q&quot; &amp; &#39;s&#39;'));
+
+// bridge
+assert.equal(toPrompt([{ role: 'user', content: 'hi' }]), 'hi');
+const pr = toPrompt([{ role: 'system', content: 'Be brief' }, ...msgs, { role: 'user', content: 'next' }]);
+assert.ok(pr.startsWith('Instructions:\nBe brief') && pr.includes('Assistant: hi') && pr.endsWith('User: next'));
+assert.deepEqual(parseModel('claude'), { agent: 'claude', model: '' });
+assert.deepEqual(parseModel('claude:opus'), { agent: 'claude', model: 'opus' });
+assert.throws(() => parseModel('gpt'), /Unknown model/);
+assert.throws(() => parseModel('codex:x; rm -rf /'), /only contain/);
+assert.equal(claudeLine('{"type":"assistant","message":{"content":[{"type":"text","text":"yo"},{"type":"tool_use"}]}}').text, 'yo');
+assert.equal(claudeLine('{"type":"result","is_error":true,"result":"not logged in"}').error, 'not logged in');
+assert.deepEqual(claudeLine('not json'), {});
 
 console.log('all tests passed');

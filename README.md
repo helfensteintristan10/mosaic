@@ -14,6 +14,23 @@ Then open http://localhost:8080 and add a key under **Settings → Providers**. 
 
 Test: `node test.mjs`
 
+## Use your subscriptions (Claude Pro/Max, ChatGPT Plus/Pro, Google), no API keys
+
+A web page can't sign in to a subscription, but the official command-line tools can. The bridge runs them on your computer for Mosaic:
+
+1. Install the tools you pay for and sign in to each once in a terminal:
+   - Claude: `npm i -g @anthropic-ai/claude-code`, then `claude`
+   - ChatGPT: `npm i -g @openai/codex`, then `codex`
+   - Google: `npm i -g @google/gemini-cli`, then `gemini`
+2. Start the bridge in the folder you want the agents to work in:
+   ```bash
+   node /path/to/mosaic/bridge.mjs
+   ```
+3. Copy the key it prints into **Settings → Providers → My subscriptions**, and press **Test**.
+4. In a chat, choose **My subscriptions**, then the model `claude`, `codex` or `gemini`. To pick a specific model, add it after a colon: `claude:opus`, `codex:gpt-5`, `gemini:gemini-2.5-pro`.
+
+Your usage counts against your plan's normal limits. The bridge only listens on your own computer (127.0.0.1) and answers only with its key, so other websites can't use your accounts through it. To add another CLI, add one line to `AGENTS` in `bridge.mjs`.
+
 ## What it does
 
 | | |
@@ -39,8 +56,7 @@ Shortcuts: `N` new chat · `F` focus · `Del` delete selected · `Ctrl+K` find �
 
 - **Keys live in `localStorage`.** Anyone who can run code in this page or use your browser profile can read them. Don't host it on a domain you share with untrusted scripts. Pin only HTML you trust: live cards run in a sandbox with no access to the app or your keys, but they can still make network requests.
 - **CORS:** OpenAI, Anthropic, Google and OpenRouter accept calls from the browser. If another provider refuses ("Could not reach…"), use it through OpenRouter or a custom proxy. For Ollama, start it with `OLLAMA_ORIGINS=*`.
-- **No local coding agents.** A browser can't start Claude Code, Codex or a terminal, or edit files on your disk. That would need a desktop shell (Electron or Tauri) around this app; see below.
-- Signing in with a ChatGPT, Claude or Gemini *subscription* isn't possible from a web page. Mosaic uses API keys instead.
+- **Agents through the bridge** run in non-interactive mode. If a step needs your permission, the tool turns it down rather than asking, so mostly they answer and read files. Each turn sends the whole chat again, and replies from Claude arrive a message at a time, not word by word.
 
 ## Possible next steps
 

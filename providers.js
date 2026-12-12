@@ -3,6 +3,7 @@
 // provider with the user's own key; there is no server in between.
 
 export const PROVIDERS = {
+  local:      { label: 'My subscriptions (Claude Code, Codex, Gemini CLI)', kind: 'openai', base: 'http://localhost:4317/v1' },
   openai:     { label: 'OpenAI (GPT)',          kind: 'openai',    base: 'https://api.openai.com/v1' },
   anthropic:  { label: 'Anthropic (Claude)',    kind: 'anthropic', base: 'https://api.anthropic.com/v1' },
   google:     { label: 'Google (Gemini)',       kind: 'google',    base: 'https://generativelanguage.googleapis.com/v1beta' },
@@ -17,6 +18,7 @@ export const PROVIDERS = {
 
 // Suggestions only: the model box is free text, and ⟳ loads the account's real list.
 export const MODEL_HINTS = {
+  local: ['claude', 'claude:opus', 'claude:sonnet', 'codex', 'gemini'],
   anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
 };
 
