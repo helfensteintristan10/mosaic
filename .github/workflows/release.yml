@@ -1,9 +1,9 @@
-# Push a tag like v0.1.0 and this builds Mosaic for Windows, Mac and Linux
-# and attaches the installers to a GitHub release.
+# Publish a release on GitHub (tag = "v" + the version in package.json) and this
+# builds Mosaic for Windows, Mac and Linux and attaches the installers to it.
 name: Release
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: write

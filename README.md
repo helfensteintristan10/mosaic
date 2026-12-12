@@ -14,7 +14,7 @@ Get the installer for your computer from **[Releases](https://github.com/helfens
 
 The app has the bridge built in, so **My subscriptions** works straight away: just have Claude Code, Codex or Gemini CLI installed and signed in (see below). In a chat's ⚙ you choose the model (Fable, Opus, Sonnet, Haiku…), its permissions and the folder it works in.
 
-To publish a new version: change `version` in `package.json`, commit, then push a tag such as `git tag v0.1.1 && git push --tags`. GitHub builds all three apps and attaches them to the release.
+To publish a new version: change `version` in `package.json` and commit. Then on GitHub go to **Releases → Draft a new release**, create the tag `v` + that version (e.g. `v0.1.1`) and press **Publish**. GitHub builds all three apps in about 10 minutes and attaches them to the release.
 
 ## Run it from the source code
 
