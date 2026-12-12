@@ -8,7 +8,7 @@ An infinite canvas where several AI chats run side by side, next to notes, live 
 
 Get the installer for your computer from **[Releases](https://github.com/helfensteintristan10/mosaic/releases/latest)**:
 
-- **Windows:** `Mosaic-Setup-x.y.z.exe`. Windows SmartScreen may say "Windows protected your PC", because the app isn't code-signed: click **More info → Run anyway**.
+- **Windows:** the `.exe` installer. Windows SmartScreen may say "Windows protected your PC", because the app isn't code-signed: click **More info → Run anyway**.
 - **Mac:** the `.dmg` (`arm64` for Apple-chip Macs, `x64` for Intel). It isn't notarised by Apple, so the first time, right-click the app → **Open**. If macOS says it is "damaged", run `xattr -cr /Applications/Mosaic.app` once in Terminal.
 - **Linux:** the `.AppImage` (make it executable and run it), or the `.deb`.
 
