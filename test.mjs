@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { parseSSE, extractDelta, extractError, buildRequest } from './providers.js';
 import { md } from './markdown.js';
+import { applyDictionary, cleanupPrompt, transcribeRequest } from './voice.js';
+import { teamPrompt, parseAgentMessages } from './team.js';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
@@ -68,5 +70,26 @@ assert.ok(AGENTS.codex.args('', 'bypassPermissions').includes('--full-auto'));
 // extras reach the bridge but never the real APIs' wire format unless given
 assert.equal(JSON.parse(buildRequest('openai', { base: 'b', model: 'm', messages: msgs, extra: { cwd: '/x' } }).init.body).cwd, '/x');
 assert.equal(JSON.parse(buildRequest('openai', { base: 'b', model: 'm', messages: msgs }).init.body).cwd, undefined);
+
+// voice
+assert.equal(applyDictionary('I use mosaik and Mosaik daily, not mosaiks', 'mosaik => Mosaic\nbad line'), 'I use Mosaic and Mosaic daily, not mosaiks');
+assert.equal(applyDictionary('C. plus', 'c. => C#'), 'C# plus');
+assert.ok(cleanupPrompt('um hi', 'gpt => GPT').includes('Preferred spellings: GPT') && cleanupPrompt('um hi', '').endsWith('Text:\num hi'));
+const audio = new Blob(['abc'], { type: 'audio/webm;codecs=opus' });
+let tr = await transcribeRequest({ id: 'groq', kind: 'openai', base: 'https://g/v1', key: 'k' }, audio, '', 'de');
+assert.equal(tr.url, 'https://g/v1/audio/transcriptions');
+assert.equal(tr.init.body.get('model'), 'whisper-large-v3-turbo'); assert.equal(tr.init.body.get('language'), 'de');
+assert.equal(tr.init.body.get('file').name, 'speech.webm');
+tr = await transcribeRequest({ id: 'google', kind: 'google', base: 'https://gg', key: 'k' }, audio, 'gem', '');
+assert.equal(JSON.parse(tr.init.body).contents[0].parts[1].inline_data.data, btoa('abc'));
+await assert.rejects(transcribeRequest({ kind: 'google', base: 'x' }, audio, '', ''), /Gemini model/);
+await assert.rejects(transcribeRequest({ kind: 'anthropic', label: 'Claude' }, audio, '', ''), /can't transcribe/);
+
+// agents talking
+assert.ok(teamPrompt('Writer', [{ title: 'Reviewer', label: 'Claude' }]).includes('- Reviewer (Claude)'));
+assert.deepEqual(parseAgentMessages('Draft done.\n@@reviewer: please check\nline two\n@@Nobody: x\n@@Reviewer: and this', ['Reviewer', 'Coder']),
+  [{ to: 'Reviewer', text: 'please check\nline two\n\nand this' }]);
+assert.deepEqual(parseAgentMessages('no messages here', ['Reviewer']), []);
+assert.deepEqual(parseAgentMessages('@@Reviewer:', ['Reviewer']), []);
 
 console.log('all tests passed');

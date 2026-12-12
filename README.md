@@ -56,6 +56,8 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Notes** | Markdown notes with a preview (✏️ / 👁). |
 | **Web pages** | Any site as a card (sites that refuse embedding get ↗ instead). |
 | **Flows** | Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes to the next chat, is appended to a note, replaces a live card's HTML, or opens a link in a web card. Click an arrow to add an instruction for that step ("Review this:") or remove it. A loop stops after a hand-off limit you set. |
+| **Voice typing** | Click 🎙 in any chat (or Ctrl+M), speak, click again. Choose which AI listens (OpenAI Whisper / gpt-4o-transcribe, Groq Whisper, Google Gemini, or your own local Whisper server) and which AI cleans the text up (removes "um", fixes punctuation): the chat's own AI or any other. Add a **dictionary** of your own spellings (`mosaik => Mosaic`). Settings → Voice. Inspired by Wispr Flow and its open-source copies. |
+| **Agents talk to each other** | Turn on **Settings → Flows & agents → Agents on the same canvas can message each other**. Each chat then knows the others by name and can write `@@Reviewer: please check this`. That chat gets the message, can answer the same way, and so on, up to a limit you set. Mix any AIs: a Claude writer, a GPT reviewer, a Gemini tester. |
 | **Skills** | Saved instructions: `/review your text`. Edit them in Settings → Skills. |
 | **@ mentions** | `@Note 1` adds that card's contents (note, chat transcript, HTML, link) to your message. |
 | **Focus** | ⤢ on a card, or press F, fills the screen with it. Esc goes back. |
@@ -64,7 +66,7 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Customise** | 8 themes, your own accent colour, font, text size, corner roundness, card opacity and glass blur, an image/video/gradient wallpaper, dot grid, compact headers, canvas-only mode (Ctrl+\\) and **custom CSS** for anything else. |
 | **Data** | Saved in your browser automatically. Export or import the whole workspace as JSON (with or without keys). |
 
-Shortcuts: `N` new chat · `F` focus · `Del` delete selected · `Ctrl+K` find · `Ctrl+,` settings · `Ctrl+Z` restore · `Esc` close.
+Shortcuts: `N` new chat · `Ctrl+M` voice typing · `F` focus · `Del` delete selected · `Ctrl+K` find · `Ctrl+,` settings · `Ctrl+Z` restore · `Esc` close.
 
 ## Limits worth knowing
 
@@ -74,4 +76,4 @@ Shortcuts: `N` new chat · `F` focus · `Del` delete selected · `Ctrl+K` find �
 
 ## Possible next steps
 
-Built-in terminals · split view of two canvases · scheduled messages · phone remote · voice input · plugin API.
+Built-in terminals · split view of two canvases · scheduled messages · phone remote · dictation into other apps (system-wide hotkey) · plugin API.

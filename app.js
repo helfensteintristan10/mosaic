@@ -1,5 +1,7 @@
 import { PROVIDERS, MODEL_HINTS, streamChat, listModels } from './providers.js';
 import { md, esc } from './markdown.js';
+import { startRecording, transcribe, applyDictionary, cleanupPrompt } from './voice.js';
+import { teamPrompt, parseAgentMessages } from './team.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -24,7 +26,8 @@ function defaults() {
   const c = newCanvas('Main');
   return {
     v: 1,
-    settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true },
+    settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
+      agentsTalk: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false },
     providers: {},  // id -> { key, base } overrides for built-ins
     custom: [],     // [{ id, label, kind, base, key }]
     skills: [
@@ -201,6 +204,7 @@ function fillBody(el, c) {
       </div>` : ''}
       <div class="msgs" aria-live="polite"></div>
       <form class="composer"><textarea rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card"></textarea>
+      <button type="button" class="mic ${dictation?.card === c ? 'rec' : ''}" title="Voice typing (Ctrl+M)" aria-label="Voice typing">${dictation?.card === c ? '⏺' : '🎙'}</button>
       ${running.has(c.id) ? '<button type="button" class="stop">■ Stop</button>' : '<button class="send">Send</button>'}</form>`;
     renderMsgs(el, c);
   } else if (c.type === 'note') {
@@ -319,6 +323,7 @@ function bindBody(el, c) {
     const t = ta.value.trim(); if (!t || running.has(c.id)) return;
     ta.value = ''; sendChat(c, t);
   };
+  form.querySelector('.mic').onclick = () => toggleDictation(c);
   const stop = form.querySelector('.stop'); if (stop) stop.onclick = () => running.get(c.id)?.abort();
   const sys = el.querySelector('.sys'); if (sys) sys.oninput = () => { c.system = sys.value; save(); };
   const temp = el.querySelector('.temp'); if (temp) temp.oninput = () => { c.temperature = temp.value; save(); };
@@ -371,7 +376,7 @@ async function runTurn(c, hops) {
   running.set(c.id, ctrl);
   rerenderCard(c);
   try {
-    await streamChat(cfg, { model: c.model, messages: history, system: c.system, temperature: c.temperature, maxTokens: c.maxTokens,
+    await streamChat(cfg, { model: c.model, messages: history, system: teamSystem(c), temperature: c.temperature, maxTokens: c.maxTokens,
       extra: c.provider === 'local' ? { permission_mode: c.permissions || undefined, cwd: c.cwd || undefined } : undefined }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') { reply.error = e.message; delete reply.content; }
@@ -381,7 +386,75 @@ async function runTurn(c, hops) {
     save();
     rerenderCard(c);
   }
-  if (!reply.error && reply.content) runFlow(c, reply.content, hops);
+  if (!reply.error && reply.content) { runFlow(c, reply.content, hops); runTeam(c, reply.content, hops); }
+  const next = inbox.get(c.id)?.shift();
+  if (next) sendChat(c, next.text, next.hops);
+}
+
+// A message for a chat that is still answering waits its turn instead of being lost.
+const inbox = new Map();
+function deliver(t, text, hops) {
+  if (!running.has(t.id)) return sendChat(t, text, hops);
+  if (!inbox.has(t.id)) inbox.set(t.id, []);
+  inbox.get(t.id).push({ text, hops });
+}
+
+function teamPeers(c) {
+  const cv = findCard(c.id)[1];
+  return S.settings.agentsTalk && cv ? cv.cards.filter(k => k.type === 'chat' && k.id !== c.id) : [];
+}
+function teamSystem(c) {
+  const peers = teamPeers(c);
+  if (!peers.length) return c.system;
+  const team = teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') })));
+  return c.system ? `${c.system}\n\n${team}` : team;
+}
+function runTeam(from, text, hops) {
+  const peers = teamPeers(from);
+  const msgs = parseAgentMessages(text, peers.map(p => p.title));
+  if (!msgs.length) return;
+  if (hops >= S.settings.flowMaxHops) return toast(`Agents stopped after ${hops} messages in a row (limit in Settings → Flows & agents).`);
+  for (const m of msgs) deliver(peers.find(p => p.title === m.to), `Message from "${from.title}":\n\n${m.text}`, hops + 1);
+}
+
+// ---------- voice typing ----------
+let dictation = null; // { card, stop }
+async function toggleDictation(c) {
+  if (dictation) {
+    const d = dictation; dictation = null; rerenderCard(d.card);
+    return finishDictation(d.card, await d.stop());
+  }
+  try {
+    dictation = { card: c, stop: await startRecording() };
+    rerenderCard(c);
+    toast('Listening… click ⏺ or press Ctrl+M to stop.');
+  } catch (e) { dictation = null; toast('Microphone not available: ' + e.message); }
+}
+async function finishDictation(c, blob) {
+  const st = S.settings, cfg = providerCfg(st.voiceProvider);
+  if (!cfg) return toast('Pick an AI for voice typing in Settings → Voice.');
+  if (!cfg.key && !cfg.noKey) return toast(`Voice typing uses ${cfg.label}: add its key in Settings → Providers, or pick another AI in Settings → Voice.`);
+  toast('Transcribing…');
+  try {
+    let text = await transcribe(cfg, blob, st.voiceModel, st.voiceLanguage);
+    if (!text) return toast('I didn\'t hear anything.');
+    if (st.voiceCleanup) text = await cleanText(text, c);
+    text = applyDictionary(text, st.dictionary);
+    const ta = cardDom(c.id)?.querySelector('.composer textarea');
+    if (!ta) return;
+    ta.value = (ta.value.trim() ? ta.value.trimEnd() + ' ' : '') + text;
+    ta.dispatchEvent(new Event('input')); ta.focus();
+    if (st.voiceAutoSend) ta.form.requestSubmit();
+  } catch (e) { toast('Voice typing failed: ' + e.message.slice(0, 200)); }
+}
+async function cleanText(text, c) {
+  const st = S.settings;
+  const cfg = providerCfg(st.cleanupProvider || c.provider), model = st.cleanupProvider ? st.cleanupModel : c.model;
+  if (!cfg || (!cfg.key && !cfg.noKey) || !model) return text; // no clean-up AI set up: keep the raw transcript
+  let out = '';
+  try { await streamChat(cfg, { model, messages: [{ role: 'user', content: cleanupPrompt(text, st.dictionary) }] }, t => { out += t; }); }
+  catch (e) { toast('Clean-up skipped: ' + e.message.slice(0, 120)); return text; }
+  return out.trim() || text;
 }
 
 function runFlow(from, text, hops) {
@@ -392,8 +465,7 @@ function runFlow(from, text, hops) {
   for (const a of outs) {
     const t = cv.cards.find(k => k.id === a.to); if (!t) continue;
     if (t.type === 'chat') {
-      if (running.has(t.id)) { toast(`"${t.title}" is busy, skipped.`); continue; }
-      sendChat(t, `${a.label ? a.label + '\n\n' : ''}Input from "${from.title}":\n\n${text}`, hops + 1);
+      deliver(t, `${a.label ? a.label + '\n\n' : ''}Input from "${from.title}":\n\n${text}`, hops + 1);
     } else if (t.type === 'note') {
       t.text = `${t.text || ''}\n\n## From ${from.title} · ${new Date().toLocaleString()}\n\n${text}`.trim();
       rerenderCard(t);
@@ -565,7 +637,7 @@ let settingsTab = 'providers';
 function openSettings(tab) {
   if (tab) settingsTab = tab;
   const st = S.settings;
-  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['flows', '➡ Flows & behaviour'], ['data', '💾 Data']];
+  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['voice', '🎙 Voice'], ['flows', '🤝 Flows & agents'], ['data', '💾 Data']];
   let body = '';
   if (settingsTab === 'providers') {
     body = `<p class="hint">Keys stay in this browser (localStorage) and go only to the provider you call. One OpenRouter key alone unlocks hundreds of models (GPT, Claude, Gemini, Grok, Llama, DeepSeek…).</p>
@@ -602,9 +674,25 @@ function openSettings(tab) {
     body = `<p class="hint">Write an instruction once and reuse it: start a message with <code>/name</code> and it gets added in front. Mention a card on the same canvas with <code>@Card title</code> to give the AI its contents.</p>
       ${S.skills.map((s, i) => `<div class="row" data-s="${i}"><span><input class="sname" value="${esc(s.name)}" style="width:100%"><button class="rm">🗑 Remove</button></span><textarea class="stext" rows="3">${esc(s.text)}</textarea></div>`).join('')}
       <button class="add-skill">＋ Add skill</button>`;
+  } else if (settingsTab === 'voice') {
+    const sttProviders = providerList().filter(p => (p.kind === 'openai' || p.kind === 'google') && p.id !== 'local');
+    body = `<p class="hint">Click 🎙 in a chat (or press Ctrl+M), speak, then click again. One AI turns your voice into text, and if you like, a second AI cleans it up (removes "um", fixes punctuation, uses your spellings), like Wispr Flow. The text goes into the message box so you can check it before sending.</p>
+      <div class="row"><label>Transcribe with</label><select class="vprov">${sttProviders.map(p => `<option value="${esc(p.id)}" ${p.id === st.voiceProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
+      <div class="row"><label>Speech model</label><input class="vmodel" value="${esc(st.voiceModel)}" placeholder="default: whisper-1 (OpenAI), whisper-large-v3-turbo (Groq); Gemini: type a model"></div>
+      <div class="row"><label>Language</label><input class="vlang" value="${esc(st.voiceLanguage)}" placeholder="automatic, or e.g. en, de, fr"></div>
+      <div class="row"><label>Clean up the text</label><input type="checkbox" class="chk" data-k="voiceCleanup" ${st.voiceCleanup ? 'checked' : ''}></div>
+      <div class="row"><label>Clean up with</label><select class="cprov"><option value="">The chat's own AI</option>${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === st.cleanupProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
+      <div class="row"><label>Clean-up model</label><input class="cmodel" value="${esc(st.cleanupModel)}" placeholder="needed only when you pick an AI above"></div>
+      <div class="row"><label>Send right away</label><input type="checkbox" class="chk" data-k="voiceAutoSend" ${st.voiceAutoSend ? 'checked' : ''}></div>
+      <h3>Dictionary</h3><p class="hint">One per line: what it hears => what you want. Example: <code>mosaik => Mosaic</code></p>
+      <textarea class="dict" rows="5" style="width:100%">${esc(st.dictionary)}</textarea>
+      <p class="hint">Free and private: run a local Whisper server (e.g. faster-whisper-server or LocalAI), add it under Providers → Your own providers, and pick it here.</p>`;
   } else if (settingsTab === 'flows') {
-    body = `<p class="hint">Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes on: into the next chat as a message, into a note as a new section, into a live card if it contains an html block, or into a web card if it contains a link. Click an arrow to add an instruction or remove it.</p>
-      <div class="row"><label>Max hand-offs in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
+    body = `<h3>Agents talk to each other</h3>
+      <div class="row"><label>Agents on the same canvas can message each other</label><input type="checkbox" class="chk" data-k="agentsTalk" ${st.agentsTalk ? 'checked' : ''}></div>
+      <p class="hint">Each chat is told the names of the other chats on its canvas. When one writes a line like <code>@@Reviewer: please check this</code>, the chat called "Reviewer" gets it, can answer the same way, and so on, until the limit below. Tip: give your chats clear names and roles (⚙ → System prompt), then ask one of them to start.</p>
+      <h3>Flows</h3><p class="hint"><p class="hint">Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes on: into the next chat as a message, into a note as a new section, into a live card if it contains an html block, or into a web card if it contains a link. Click an arrow to add an instruction or remove it.</p>
+      <div class="row"><label>Max hand-offs / agent messages in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
       <div class="row"><label>Enter sends (Shift+Enter = new line)</label><input type="checkbox" class="chk" data-k="sendOnEnter" ${st.sendOnEnter ? 'checked' : ''}></div>
       <div class="row"><label>Ask before deleting cards</label><input type="checkbox" class="chk" data-k="confirmDelete" ${st.confirmDelete ? 'checked' : ''}></div>`;
   } else if (settingsTab === 'data') {
@@ -648,6 +736,12 @@ function openSettings(tab) {
     if (f.size > 3e6) return toast('That picture is over 3 MB, too big to keep in the browser. Use a link instead.');
     const r = new FileReader(); r.onload = () => { st.wallpaper = r.result; persist(); openSettings(); }; r.readAsDataURL(f);
   });
+  on('.vprov', 'onchange', e => { st.voiceProvider = e.target.value; save(); });
+  on('.vmodel', 'oninput', e => { st.voiceModel = e.target.value.trim(); save(); });
+  on('.vlang', 'oninput', e => { st.voiceLanguage = e.target.value.trim(); save(); });
+  on('.cprov', 'onchange', e => { st.cleanupProvider = e.target.value; save(); });
+  on('.cmodel', 'oninput', e => { st.cleanupModel = e.target.value.trim(); save(); });
+  on('.dict', 'oninput', e => { st.dictionary = e.target.value; save(); });
   on('.css', 'oninput', e => { st.customCss = e.target.value; persist(); });
   $$('[data-s]', sheet).forEach(row => {
     const s = S.skills[row.dataset.s];
@@ -691,7 +785,8 @@ function openPalette() {
     ['🧩 New live card', () => addCard('html', { editing: true })], ['🌐 New web page', () => addCard('web')],
     ['🗂 New canvas', newCanvasAct], ['⚙️ Settings', () => openSettings()], ['🎨 Appearance', () => openSettings('appearance')],
     ['🔑 Providers & keys', () => openSettings('providers')], ['⤢ Fit everything', zoomFit],
-    ['↶ Restore last deleted', restoreLast], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
+    ['↶ Restore last deleted', restoreLast], ['🤝 Toggle agents talking to each other', () => { S.settings.agentsTalk = !S.settings.agentsTalk; save(); toast(S.settings.agentsTalk ? 'Agents on a canvas can now message each other.' : 'Agents no longer message each other.'); }],
+    ['🎙 Voice settings', () => openSettings('voice')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
   const items = [...S.canvases.flatMap(cv => cv.cards.map(c => ({
@@ -737,6 +832,11 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (focusId) toggleFocus(focusId); closeMenu(); }
   else if (mod && e.key === '\\') { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }
   else if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (mod && e.key.toLowerCase() === 'm') {
+    e.preventDefault();
+    const c = dictation?.card || findCard(e.target.closest('.card')?.dataset.id || selected)[0];
+    if (c?.type === 'chat') toggleDictation(c); else toast('Click a chat first, then press Ctrl+M.');
+  }
   else if (typing) return;
   else if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); restoreLast(); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) deleteCard(selected);

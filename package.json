@@ -1,7 +1,7 @@
 {
   "name": "mosaic",
   "productName": "Mosaic",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Every AI on one canvas: chats, live cards, notes and flows, with your own API keys or your Claude, ChatGPT and Google subscriptions.",
   "author": "Tristan",
   "license": "MIT",
@@ -28,6 +28,8 @@
       "app.js",
       "providers.js",
       "markdown.js",
+      "voice.js",
+      "team.js",
       "style.css",
       "bridge.mjs",
       "electron/**",
@@ -49,7 +51,10 @@
           ]
         }
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Mosaic uses the microphone for voice typing."
+      }
     },
     "win": {
       "target": [
