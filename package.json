@@ -1,10 +1,71 @@
 {
   "name": "mosaic",
+  "productName": "Mosaic",
   "version": "0.1.0",
+  "description": "Every AI on one canvas: chats, live cards, notes and flows, with your own API keys or your Claude, ChatGPT and Google subscriptions.",
+  "author": "Tristan",
+  "license": "MIT",
   "private": true,
+  "repository": "github:helfensteintristan10/mosaic",
   "type": "module",
+  "main": "electron/main.mjs",
   "scripts": {
-    "start": "python3 -m http.server 8080",
-    "test": "node test.mjs"
+    "app": "electron .",
+    "web": "python3 -m http.server 8080",
+    "bridge": "node bridge.mjs",
+    "test": "node test.mjs",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.mosaic.desktop",
+    "productName": "Mosaic",
+    "files": [
+      "index.html",
+      "app.js",
+      "providers.js",
+      "markdown.js",
+      "style.css",
+      "bridge.mjs",
+      "electron/**",
+      "package.json"
+    ],
+    "publish": [
+      {
+        "provider": "github"
+      }
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "maintainer": "Mosaic"
+    }
   }
 }

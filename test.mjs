@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { parseSSE, extractDelta, extractError, buildRequest } from './providers.js';
 import { md } from './markdown.js';
-import { toPrompt, parseModel, claudeLine } from './bridge.mjs';
+import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
 let r = parseSSE('data: {"a":1}\n\ndata: [DONE]\ndata: {"b"');
@@ -58,5 +58,15 @@ assert.throws(() => parseModel('codex:x; rm -rf /'), /only contain/);
 assert.equal(claudeLine('{"type":"assistant","message":{"content":[{"type":"text","text":"yo"},{"type":"tool_use"}]}}').text, 'yo');
 assert.equal(claudeLine('{"type":"result","is_error":true,"result":"not logged in"}').error, 'not logged in');
 assert.deepEqual(claudeLine('not json'), {});
+
+assert.deepEqual(parseOptions({ permission_mode: 'acceptEdits', cwd: '.' }), { perm: 'acceptEdits', cwd: '.' });
+assert.equal(parseOptions({}).perm, '');
+assert.throws(() => parseOptions({ permission_mode: 'rm -rf' }), /Unknown permission/);
+assert.throws(() => parseOptions({ cwd: '/no/such/dir' }), /not found/);
+assert.deepEqual(AGENTS.claude.args('opus', 'acceptEdits').slice(-4), ['--model', 'opus', '--permission-mode', 'acceptEdits']);
+assert.ok(AGENTS.codex.args('', 'bypassPermissions').includes('--full-auto'));
+// extras reach the bridge but never the real APIs' wire format unless given
+assert.equal(JSON.parse(buildRequest('openai', { base: 'b', model: 'm', messages: msgs, extra: { cwd: '/x' } }).init.body).cwd, '/x');
+assert.equal(JSON.parse(buildRequest('openai', { base: 'b', model: 'm', messages: msgs }).init.body).cwd, undefined);
 
 console.log('all tests passed');

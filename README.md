@@ -4,7 +4,21 @@ An infinite canvas where several AI chats run side by side, next to notes, live 
 
 ![Mosaic](screenshot.png)
 
-## Run it
+## Download the app
+
+Get the installer for your computer from **[Releases](https://github.com/helfensteintristan10/mosaic/releases/latest)**:
+
+- **Windows:** `Mosaic-Setup-x.y.z.exe`. Windows SmartScreen may say "Windows protected your PC", because the app isn't code-signed: click **More info → Run anyway**.
+- **Mac:** the `.dmg` (`arm64` for Apple-chip Macs, `x64` for Intel). It isn't notarised by Apple, so the first time, right-click the app → **Open**. If macOS says it is "damaged", run `xattr -cr /Applications/Mosaic.app` once in Terminal.
+- **Linux:** the `.AppImage` (make it executable and run it), or the `.deb`.
+
+The app has the bridge built in, so **My subscriptions** works straight away: just have Claude Code, Codex or Gemini CLI installed and signed in (see below). In a chat's ⚙ you choose the model (Fable, Opus, Sonnet, Haiku…), its permissions and the folder it works in.
+
+To publish a new version: change `version` in `package.json`, commit, then push a tag such as `git tag v0.1.1 && git push --tags`. GitHub builds all three apps and attaches them to the release.
+
+## Run it from the source code
+
+`npm install`, then `npm run app` starts the desktop app. Or, for the web version only:
 
 ```bash
 python3 -m http.server 8080
@@ -22,12 +36,12 @@ A web page can't sign in to a subscription, but the official command-line tools 
    - Claude: `npm i -g @anthropic-ai/claude-code`, then `claude`
    - ChatGPT: `npm i -g @openai/codex`, then `codex`
    - Google: `npm i -g @google/gemini-cli`, then `gemini`
-2. Start the bridge in the folder you want the agents to work in:
+2. In the desktop app, skip to step 4. In the web version, start the bridge in the folder you want the agents to work in:
    ```bash
    node /path/to/mosaic/bridge.mjs
    ```
 3. Copy the key it prints into **Settings → Providers → My subscriptions**, and press **Test**.
-4. In a chat, choose **My subscriptions**, then the model `claude`, `codex` or `gemini`. To pick a specific model, add it after a colon: `claude:opus`, `codex:gpt-5`, `gemini:gemini-2.5-pro`.
+4. In a chat, choose **My subscriptions**, then the model `claude`, `codex` or `gemini`. To pick a specific model, add it after a colon: `claude:claude-opus-5-5`, `claude:sonnet`, `codex:gpt-5`, `gemini:gemini-2.5-pro`. Under the chat's ⚙ you can also set **Permissions** (Ask · Auto-accept edits · Plan only · No guardrails) and its **Working folder**.
 
 Your usage counts against your plan's normal limits. The bridge only listens on your own computer (127.0.0.1) and answers only with its key, so other websites can't use your accounts through it. To add another CLI, add one line to `AGENTS` in `bridge.mjs`.
 
@@ -56,8 +70,8 @@ Shortcuts: `N` new chat · `F` focus · `Del` delete selected · `Ctrl+K` find �
 
 - **Keys live in `localStorage`.** Anyone who can run code in this page or use your browser profile can read them. Don't host it on a domain you share with untrusted scripts. Pin only HTML you trust: live cards run in a sandbox with no access to the app or your keys, but they can still make network requests.
 - **CORS:** OpenAI, Anthropic, Google and OpenRouter accept calls from the browser. If another provider refuses ("Could not reach…"), use it through OpenRouter or a custom proxy. For Ollama, start it with `OLLAMA_ORIGINS=*`.
-- **Agents through the bridge** run in non-interactive mode. If a step needs your permission, the tool turns it down rather than asking, so mostly they answer and read files. Each turn sends the whole chat again, and replies from Claude arrive a message at a time, not word by word.
+- **Agents through the bridge** can't stop and ask you. With Permissions set to "Ask", a step that needs your OK is turned down. "Auto-accept edits" lets them change files in the working folder, and "No guardrails" lets them do anything, so only use that in a folder you can afford to lose. Each turn sends the whole chat again, and replies from Claude arrive a message at a time, not word by word.
 
 ## Possible next steps
 
-Desktop build (Tauri) with terminals and real coding agents · split view of two canvases · scheduled messages · phone remote · voice input · plugin API.
+Built-in terminals · split view of two canvases · scheduled messages · phone remote · voice input · plugin API.

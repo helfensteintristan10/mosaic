@@ -18,7 +18,7 @@ export const PROVIDERS = {
 
 // Suggestions only: the model box is free text, and ⟳ loads the account's real list.
 export const MODEL_HINTS = {
-  local: ['claude', 'claude:opus', 'claude:sonnet', 'codex', 'gemini'],
+  local: ['claude', 'claude:claude-fable-5-2', 'claude:claude-opus-5-5', 'claude:claude-sonnet-5-5', 'claude:claude-haiku-5-5', 'claude:opus', 'claude:sonnet', 'claude:haiku', 'codex', 'gemini'],
   anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
 };
 
@@ -42,7 +42,7 @@ export function extractError(o) {
   return typeof o.error === 'string' ? o.error : (o.error.message || JSON.stringify(o.error));
 }
 
-export function buildRequest(kind, { base, key, model, messages, system, temperature, maxTokens }) {
+export function buildRequest(kind, { base, key, model, messages, system, temperature, maxTokens, extra }) {
   const temp = temperature === '' || temperature == null ? undefined : Number(temperature);
   if (kind === 'anthropic') {
     return {
@@ -85,6 +85,7 @@ export function buildRequest(kind, { base, key, model, messages, system, tempera
         messages: system ? [{ role: 'system', content: system }, ...messages] : messages,
         temperature: temp,
         stream: true,
+        ...extra, // only the local bridge gets extras; real APIs reject unknown fields
       }),
     },
   };

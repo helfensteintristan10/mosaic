@@ -9,18 +9,39 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
 
-const PORT = Number(process.env.MOSAIC_PORT) || 4317;
-const TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
-const WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
+let PORT = Number(process.env.MOSAIC_PORT) || 4317;
+let TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
+let WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
+let STATIC = null; // the desktop app also serves Mosaic's own files from here
+const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css' };
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
 
 // Model name in Mosaic: "claude", "claude:opus", "codex", "codex:gpt-5", "gemini", "gemini:gemini-2.5-pro".
 // The prompt goes in on stdin, so long chats never hit command-line length limits.
 export const AGENTS = {
-  claude: { cmd: 'claude', args: m => ['-p', '--output-format', 'stream-json', '--verbose', ...(m ? ['--model', m] : [])], parse: 'claude' },
-  codex:  { cmd: 'codex',  args: m => ['exec', '--skip-git-repo-check', ...(m ? ['-m', m] : []), '-'], parse: 'text' },
-  gemini: { cmd: 'gemini', args: m => (m ? ['-m', m] : []), parse: 'text' },
+// Permissions, as in Claude Code: default (ask = refuse, nobody can answer) · acceptEdits · plan · bypassPermissions.
+  claude: { cmd: 'claude', args: (m, p) => ['-p', '--output-format', 'stream-json', '--verbose', ...(m ? ['--model', m] : []), ...(p ? ['--permission-mode', p] : [])], parse: 'claude' },
+  codex:  { cmd: 'codex',  args: (m, p) => ['exec', '--skip-git-repo-check', ...(p === 'acceptEdits' || p === 'bypassPermissions' ? ['--full-auto'] : []), ...(m ? ['-m', m] : []), '-'], parse: 'text' },
+  gemini: { cmd: 'gemini', args: (m, p) => [...(m ? ['-m', m] : []), ...(p === 'bypassPermissions' ? ['--yolo'] : p === 'acceptEdits' ? ['--approval-mode', 'auto_edit'] : [])], parse: 'text' },
 };
+export const PERMISSIONS = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+
+// Optional per-chat settings Mosaic sends along: permission mode and the folder the agent works in.
+export function parseOptions(j) {
+  const p = j.permission_mode || 'default';
+  if (!PERMISSIONS.includes(p)) throw new Error(`Unknown permission mode "${p}".`);
+  let cwd = WORKDIR;
+  if (j.cwd) {
+    let ok = false; try { ok = statSync(j.cwd).isDirectory(); } catch {}
+    if (!ok) throw new Error(`Working folder not found: ${j.cwd}`);
+    cwd = j.cwd;
+  }
+  return { perm: p === 'default' ? '' : p, cwd };
+}
 
 // shortcut: the whole chat is re-sent as one prompt each turn (no CLI session resume); fine for chats, upgrade if turns get very long.
 export function toPrompt(messages) {
@@ -61,6 +82,11 @@ function handle(req, res) {
   res.setHeader('access-control-allow-headers', 'authorization, content-type');
   res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  const file = STATIC && req.method === 'GET' && APP_FILES[new URL(req.url, 'http://x').pathname];
+  if (file) {
+    return readFile(join(STATIC, file)).then(b => { res.writeHead(200, { 'content-type': TYPES[file.split('.').pop()] + '; charset=utf-8' }); res.end(b); },
+      () => { res.writeHead(404); res.end(); });
+  }
   const fail = (code, message) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message } })); };
   if (!okToken(req)) return fail(401, 'Wrong or missing bridge key. Copy the key the bridge printed into Mosaic → Settings → Providers → My subscriptions.');
   const path = new URL(req.url, 'http://x').pathname;
@@ -73,14 +99,15 @@ function handle(req, res) {
   let body = '';
   req.on('data', d => { body += d; if (body.length > 20e6) req.destroy(); });
   req.on('end', () => {
-    let agent, model, prompt;
+    let agent, model, prompt, perm, cwd;
     try {
       const j = JSON.parse(body);
       ({ agent, model } = parseModel(j.model));
+      ({ perm, cwd } = parseOptions(j));
       prompt = toPrompt(j.messages || []);
     } catch (e) { return fail(400, e.message); }
     const a = AGENTS[agent];
-    const child = spawn(a.cmd, a.args(model), { cwd: WORKDIR, shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(a.cmd, a.args(model, perm), { cwd, shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     let started = false, stderr = '', buf = '', sent = false;
     const start = () => { if (!started) { started = true; res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }); } };
     const send = o => { start(); res.write(`data: ${JSON.stringify(o)}\n\n`); };
@@ -111,8 +138,16 @@ function handle(req, res) {
   });
 }
 
+export function startBridge({ port, token, workdir, staticDir } = {}) {
+  if (port) PORT = port;
+  if (token) TOKEN = token;
+  if (workdir) WORKDIR = workdir;
+  if (staticDir) STATIC = staticDir;
+  return new Promise((ok, bad) => { const srv = http.createServer(handle); srv.on('error', bad); srv.listen(PORT, '127.0.0.1', () => ok(srv)); });
+}
+
 if (process.argv[1]?.endsWith('bridge.mjs')) {
-  http.createServer(handle).listen(PORT, '127.0.0.1', () => {
+  startBridge().then(() => {
     console.log(`Mosaic bridge on http://localhost:${PORT}/v1  (agents work in ${WORKDIR})`);
     console.log(`Bridge key (paste into Mosaic → Settings → Providers → My subscriptions):\n\n  ${TOKEN}\n`);
     console.log(`Models: ${Object.keys(AGENTS).join(', ')}   e.g. "claude", "claude:opus", "codex", "gemini"`);

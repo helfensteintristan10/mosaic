@@ -43,6 +43,14 @@ function load() {
   return defaults();
 }
 let S = load();
+// The desktop app opens Mosaic with its built-in bridge key in the address (#bridge=…).
+const bridgeKey = new URLSearchParams(location.hash.slice(1)).get('bridge');
+if (bridgeKey) {
+  S.providers.local = { key: bridgeKey, base: location.origin + '/v1' };
+  if (S.settings.defaultProvider === 'openai' && !S.settings.defaultModel) Object.assign(S.settings, { defaultProvider: 'local', defaultModel: 'claude' });
+  history.replaceState(null, '', location.pathname);
+  localStorage.setItem(STORE, JSON.stringify(S));
+}
 let saveTimer;
 function save() {
   clearTimeout(saveTimer);
@@ -143,7 +151,7 @@ function renderCanvasList() {
     li.className = c.id === S.active ? 'active' : '';
     li.innerHTML = `<button class="name">${esc(c.name)}</button><button class="x" title="Delete canvas" aria-label="Delete canvas">×</button>`;
     li.querySelector('.name').onclick = () => { S.active = c.id; focusId = null; save(); render(); };
-    li.querySelector('.name').ondblclick = () => { const n = prompt('Rename canvas', c.name); if (n) { c.name = n; save(); renderCanvasList(); } };
+    li.querySelector('.name').ondblclick = async () => { const n = await ask('Rename canvas', c.name); if (n) { c.name = n; save(); renderCanvasList(); } };
     li.querySelector('.x').onclick = () => {
       if (S.canvases.length === 1) return toast('Keep at least one canvas.');
       if (!confirm(`Delete canvas "${c.name}" and its ${c.cards.length} cards?`)) return;
@@ -186,6 +194,8 @@ function fillBody(el, c) {
     body.innerHTML = `${c.showOpts ? `<div class="chat-opts">
         <label>System prompt</label><textarea class="sys" placeholder="Who should this agent be?">${esc(c.system || '')}</textarea>
         <label>Temperature</label><input class="temp" type="number" step="0.1" min="0" max="2" placeholder="model default" value="${esc(c.temperature ?? '')}">
+        ${c.provider === 'local' ? `<label>Permissions</label><select class="perm">${[['default', 'Ask (refuse anything risky)'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan only (Claude)'], ['bypassPermissions', 'No guardrails']].map(([v, l]) => `<option value="${v}" ${v === (c.permissions || 'default') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <label>Working folder</label><input class="cwd" placeholder="default: your home folder" value="${esc(c.cwd || '')}" title="Full path of the folder this agent works in, e.g. C:\\Projects\\site or /Users/you/site">` : ''}
         <label>Max tokens</label><input class="maxt" type="number" min="1" placeholder="8192" value="${esc(c.maxTokens ?? '')}">
         <label></label><div><button class="clear">🧹 Clear chat</button> <button class="dup">⧉ Duplicate</button> <button class="export">⬇ Export .md</button></div>
       </div>` : ''}
@@ -312,6 +322,8 @@ function bindBody(el, c) {
   const stop = form.querySelector('.stop'); if (stop) stop.onclick = () => running.get(c.id)?.abort();
   const sys = el.querySelector('.sys'); if (sys) sys.oninput = () => { c.system = sys.value; save(); };
   const temp = el.querySelector('.temp'); if (temp) temp.oninput = () => { c.temperature = temp.value; save(); };
+  const perm = el.querySelector('.perm'); if (perm) perm.onchange = () => { c.permissions = perm.value; save(); };
+  const cwd = el.querySelector('.cwd'); if (cwd) cwd.oninput = () => { c.cwd = cwd.value.trim(); save(); };
   const maxt = el.querySelector('.maxt'); if (maxt) maxt.oninput = () => { c.maxTokens = maxt.value; save(); };
   const clr = el.querySelector('.clear'); if (clr) clr.onclick = () => { if (confirm('Clear this chat?')) { c.messages = []; save(); renderMsgs(el, c); } };
   const dup = el.querySelector('.dup'); if (dup) dup.onclick = () => addCard('chat', { ...structuredClone(c), id: undefined, title: c.title + ' (copy)', showOpts: false }, nextTo(c));
@@ -359,7 +371,8 @@ async function runTurn(c, hops) {
   running.set(c.id, ctrl);
   rerenderCard(c);
   try {
-    await streamChat(cfg, { model: c.model, messages: history, system: c.system, temperature: c.temperature, maxTokens: c.maxTokens }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
+    await streamChat(cfg, { model: c.model, messages: history, system: c.system, temperature: c.temperature, maxTokens: c.maxTokens,
+      extra: c.provider === 'local' ? { permission_mode: c.permissions || undefined, cwd: c.cwd || undefined } : undefined }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') { reply.error = e.message; delete reply.content; }
   } finally {
@@ -409,7 +422,7 @@ function drawArrows() {
     tip.textContent = `${f.title} → ${t.title}${a.label ? ` (${a.label})` : ''}. Click to edit or remove.`;
     p.append(tip);
     p.onclick = e => openMenu(e.clientX, e.clientY, [
-      ['✏️ Instruction for the next step…', () => { const l = prompt('Text added before the hand-off (e.g. "Review this:")', a.label || ''); if (l !== null) { a.label = l.trim(); save(); drawArrows(); } }],
+      ['✏️ Instruction for the next step…', async () => { const l = await ask('Text added before the hand-off (e.g. "Review this:")', a.label || ''); if (l !== null) { a.label = l.trim(); save(); drawArrows(); } }],
       ['🗑 Remove arrow', () => { cv.arrows = cv.arrows.filter(x => x !== a); save(); drawArrows(); }],
     ]);
     g.append(p);
@@ -511,7 +524,7 @@ vp.addEventListener('contextmenu', e => {
     ['💬 Chat here', () => addCard('chat', {}, p)],
     ['📝 Note here', () => addCard('note', {}, p)],
     ['🧩 Live card here', () => addCard('html', { editing: true }, p)],
-    ['🌐 Web page here', () => { const u = prompt('Web address', 'https://'); if (u) addCard('web', { url: u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }, p); }],
+    ['🌐 Web page here', async () => { const u = await ask('Web address', 'https://'); if (u) addCard('web', { url: u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }, p); }],
     ['⤢ Fit everything', zoomFit],
   ]);
 });
@@ -528,6 +541,16 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) 
 function openModal(html) { const m = $('#modal'); m.querySelector('.sheet').innerHTML = html; m.hidden = false; return m.querySelector('.sheet'); }
 function closeModal() { $('#modal').hidden = true; }
 $('#modal').addEventListener('pointerdown', e => { if (e.target.id === 'modal') closeModal(); });
+function ask(label, value = '') {
+  return new Promise(done => {
+    const sheet = openModal(`<form><h2>${esc(label)}</h2><input style="width:100%" value="${esc(value)}"><p><button class="primary">OK</button> <button type="button" class="cancel">Cancel</button></p></form>`);
+    const f = sheet.querySelector('form'), inp = f.querySelector('input');
+    const end = v => { closeModal(); done(v); };
+    f.onsubmit = e => { e.preventDefault(); end(inp.value); };
+    f.querySelector('.cancel').onclick = () => end(null);
+    inp.focus(); inp.select();
+  });
+}
 function toast(t) {
   const d = document.createElement('div'); d.textContent = t; $('#toast').append(d);
   setTimeout(() => d.remove(), 3800);
@@ -695,12 +718,12 @@ function openPalette() {
   ul.onclick = e => { const li = e.target.closest('li'); if (li) pick(+li.dataset.n); };
   draw(); inp.focus();
 }
-function newCanvasAct() { const n = prompt('Canvas name', `Canvas ${S.canvases.length + 1}`); if (!n) return; const c = newCanvas(n); S.canvases.push(c); S.active = c.id; focusId = null; save(); render(); }
+async function newCanvasAct() { const n = await ask('Canvas name', `Canvas ${S.canvases.length + 1}`); if (!n) return; const c = newCanvas(n); S.canvases.push(c); S.active = c.id; focusId = null; save(); render(); }
 
 // ---------- global wiring ----------
 const ACTS = {
   'new-chat': () => addCard('chat'), 'new-note': () => addCard('note'), 'new-html': () => addCard('html', { editing: true }),
-  'new-web': () => { const u = prompt('Web address', 'https://'); if (u) addCard('web', { url: /^https?:\/\//.test(u) ? u : 'https://' + u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }); },
+  'new-web': async () => { const u = await ask('Web address', 'https://'); if (u) addCard('web', { url: /^https?:\/\//.test(u) ? u : 'https://' + u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }); },
   'new-canvas': newCanvasAct, palette: openPalette, settings: () => openSettings(),
   'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
