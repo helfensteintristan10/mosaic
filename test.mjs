@@ -4,6 +4,7 @@ import { parseSSE, extractDelta, extractError, buildRequest } from './providers.
 import { md } from './markdown.js';
 import { applyDictionary, cleanupPrompt, transcribeRequest } from './voice.js';
 import { teamPrompt, parseAgentMessages } from './team.js';
+import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, safeCss, skillsPrompt, parseSkillRequest } from './plugins.js';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
@@ -94,5 +95,24 @@ assert.deepEqual(parseAgentMessages('@@task Coder: build it\n@@Coder: fyi', ['Co
 assert.ok(teamPrompt('A', [{ title: 'B', label: 'x' }]).includes('@@task Agent name:'));
 assert.deepEqual(parseAgentMessages('no messages here', ['Reviewer']), []);
 assert.deepEqual(parseAgentMessages('@@Reviewer:', ['Reviewer']), []);
+
+// skills & plugins
+let sk = parseSkillMd('---\nname: PDF Tools\ndescription: "Work with PDF files"\n---\n\n# Steps\nDo it.', 'x');
+assert.deepEqual(sk, { name: 'pdf-tools', description: 'Work with PDF files', text: '# Steps\nDo it.' });
+assert.deepEqual(parseSkillMd('Just text', 'My Skill'), { name: 'my-skill', description: '', text: 'Just text' });
+assert.deepEqual(parseSkillMd(toSkillMd(sk), 'y'), sk);
+assert.equal(safeCss('@import url(x.css); a{background:url( https://evil/?k=1 )}'), ' a{background:none}');
+assert.throws(() => validatePlugin([]), /JSON object/);
+assert.throws(() => validatePlugin({ description: 'no name' }), /no "name"/);
+const vp = validatePlugin({ name: 'My Kit', skills: [{ name: 'Do X', text: 'x' }, { name: 'empty' }, 'junk'], agents: [{ name: 'A' }], cards: [{ title: 'c' }], css: 'b{background:url(x)}', script: 'alert(1)' });
+assert.equal(vp.id, 'my-kit'); assert.equal(vp.skills.length, 1); assert.equal(vp.skills[0].name, 'do-x'); assert.equal(vp.skills[0].auto, true);
+assert.equal(vp.agents[0].title, 'A'); assert.equal(vp.cards.length, 0); assert.equal(vp.css, 'b{background:none}'); assert.equal(vp.script, undefined);
+for (const c of CATALOG) assert.doesNotThrow(() => validatePlugin(c), c.name);
+assert.equal(skillsPrompt([]), '');
+assert.ok(skillsPrompt([{ name: 'summarize', description: 'Sum up' }]).includes('- summarize: Sum up'));
+assert.equal(parseSkillRequest('@@skill summarize', ['summarize']), 'summarize');
+assert.equal(parseSkillRequest('Sure!\n@@skill  SUMMARIZE \n', ['summarize']), 'summarize');
+assert.equal(parseSkillRequest('@@skill hack', ['summarize']), null);
+assert.equal(parseSkillRequest('use @@skill summarize inline', ['summarize']), null);
 
 console.log('all tests passed');

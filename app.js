@@ -2,6 +2,7 @@ import { PROVIDERS, MODEL_HINTS, streamChat, listModels } from './providers.js';
 import { md, esc } from './markdown.js';
 import { startRecording, transcribe, applyDictionary, cleanupPrompt } from './voice.js';
 import { teamPrompt, parseAgentMessages } from './team.js';
+import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -31,10 +32,11 @@ function defaults() {
     providers: {},  // id -> { key, base } overrides for built-ins
     custom: [],     // [{ id, label, kind, base, key }]
     skills: [
-      { name: 'review', text: 'Review the following carefully. List bugs and risks first, then improvements.' },
-      { name: 'eli5', text: 'Explain this simply, as if I were new to the topic:' },
-      { name: 'card', text: 'Build this as one self-contained HTML file (inline CSS and JS, no external files) in a single ```html code block, so I can pin it as a live card:' },
+      { name: 'review', description: 'Careful review: bugs and risks first', text: 'Review the following carefully. List bugs and risks first, then improvements.' },
+      { name: 'eli5', description: 'Explain simply for a beginner', text: 'Explain this simply, as if I were new to the topic:' },
+      { name: 'card', description: 'Build a tool or widget the user can pin as a live card', auto: true, text: 'Build this as one self-contained HTML file (inline CSS and JS, no external files) in a single ```html code block, so I can pin it as a live card:' },
     ],
+    plugins: [],
     canvases: [c], active: c.id, trash: [],
   };
 }
@@ -102,7 +104,7 @@ function applyAppearance() {
     wp.append(v);
   } else if (/^(https?:|data:image\/)/i.test(url)) wp.style.backgroundImage = `url("${url.replace(/"/g, '%22')}")`;
   else if (url) wp.style.background = url; // any CSS background, e.g. a gradient
-  $('#custom-css').textContent = st.customCss || '';
+  $('#custom-css').textContent = S.plugins.filter(p => p.enabled && p.css).map(p => p.css).join('\n') + '\n' + (st.customCss || '');
 }
 
 // ---------- canvas view ----------
@@ -340,7 +342,7 @@ function expandPrompt(text, c) {
   let out = text;
   const m = text.match(/^\/([\w-]+)\s*/);
   if (m) {
-    const sk = S.skills.find(s => s.name.toLowerCase() === m[1].toLowerCase());
+    const sk = allSkills().find(s => s.name.toLowerCase() === m[1].toLowerCase());
     if (sk) out = sk.text + '\n\n' + text.slice(m[0].length);
   }
   const ctx = [];
@@ -376,7 +378,7 @@ async function runTurn(c, hops, replyTo = null) {
   running.set(c.id, ctrl);
   rerenderCard(c);
   try {
-    await streamChat(cfg, { model: c.model, messages: history, system: teamSystem(c), temperature: c.temperature, maxTokens: c.maxTokens,
+    await streamChat(cfg, { model: c.model, messages: history, system: systemFor(c), temperature: c.temperature, maxTokens: c.maxTokens,
       extra: c.provider === 'local' ? { permission_mode: c.permissions || undefined, cwd: c.cwd || undefined } : undefined }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') { reply.error = e.message; delete reply.content; }
@@ -386,7 +388,11 @@ async function runTurn(c, hops, replyTo = null) {
     save();
     rerenderCard(c);
   }
-  if (!reply.error && reply.content) { runFlow(c, reply.content, hops); runTeam(c, reply.content, hops); }
+  const wanted = !reply.error && reply.content && parseSkillRequest(reply.content, autoSkills().map(k => k.name));
+  if (wanted) {
+    if (hops >= S.settings.flowMaxHops) toast('Skill not loaded: too many steps in a row (limit in Settings → Flows & agents).');
+    else deliver(c, `Skill "${wanted}" loaded. Its instructions:\n\n${autoSkills().find(k => k.name === wanted).text}\n\nNow carry on with the request.`, hops + 1);
+  } else if (!reply.error && reply.content) { runFlow(c, reply.content, hops); runTeam(c, reply.content, hops); }
   // A task's result goes back to the agent that asked for it.
   const asker = replyTo && findCard(replyTo)[0];
   if (asker) deliver(asker, `Result of your task from "${c.title}":\n\n${reply.error ? '(it failed: ' + reply.error + ')' : reply.content}`, hops + 1);
@@ -406,11 +412,42 @@ function teamPeers(c) {
   const cv = findCard(c.id)[1];
   return S.settings.agentsTalk && cv ? cv.cards.filter(k => k.type === 'chat' && k.id !== c.id) : [];
 }
-function teamSystem(c) {
+function systemFor(c) {
   const peers = teamPeers(c);
-  if (!peers.length) return c.system;
-  const team = teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') })));
-  return c.system ? `${c.system}\n\n${team}` : team;
+  const team = peers.length ? teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') }))) : '';
+  return [c.system, team, skillsPrompt(autoSkills())].filter(Boolean).join('\n\n');
+}
+
+// ---------- skills & plugins ----------
+const allSkills = () => [...S.skills, ...S.plugins.filter(p => p.enabled).flatMap(p => p.skills.map(k => ({ ...k, plugin: p.name })))];
+const autoSkills = () => allSkills().filter(k => k.auto && k.text);
+function installPlugin(raw, { quiet } = {}) {
+  const p = validatePlugin(raw);
+  const old = S.plugins.findIndex(x => x.id === p.id);
+  if (old >= 0) S.plugins[old] = { ...p, enabled: S.plugins[old].enabled }; else S.plugins.push({ ...p, enabled: true });
+  save(); applyAppearance();
+  if (!quiet) toast(`Plugin "${p.name}" ${old >= 0 ? 'updated' : 'installed'}.`);
+  return p;
+}
+function openPluginPicker() {
+  const items = S.plugins.filter(p => p.enabled).flatMap(p => [
+    ...p.agents.map(a => ({ label: `💬 ${a.title}`, hint: p.name, add: () => addCard('chat', { title: a.title, system: a.system, ...(a.provider && providerCfg(a.provider) ? { provider: a.provider, model: a.model || '' } : {}) }) })),
+    ...p.cards.map(k => ({ label: `🧩 ${k.title}`, hint: p.name, add: () => addCard('html', { title: k.title, code: k.html }) })),
+  ]);
+  if (!items.length) return openSettings('plugins'), toast('No agents or cards from plugins yet: install or turn on a plugin first.');
+  const sheet = openModal(`<h2>Add from plugins</h2><div class="palette"><ul>${items.map((i, n) => `<li data-n="${n}">${esc(i.label)} <small>${esc(i.hint)}</small></li>`).join('')}</ul></div>
+    <p><button class="add-all">Add every agent from a plugin…</button> <button class="close">Close</button></p>`);
+  sheet.querySelector('ul').onclick = e => { const li = e.target.closest('li'); if (li) { closeModal(); items[+li.dataset.n].add(); } };
+  sheet.querySelector('.close').onclick = closeModal;
+  sheet.querySelector('.add-all').onclick = async () => {
+    const withAgents = S.plugins.filter(p => p.enabled && p.agents.length);
+    const name = await ask(`Which plugin? (${withAgents.map(p => p.name).join(', ')})`, withAgents[0]?.name || '');
+    const p = withAgents.find(x => x.name.toLowerCase() === (name || '').trim().toLowerCase());
+    if (!p) return name && toast('No such plugin with agents.');
+    let at = viewCenter();
+    for (const a of p.agents) { const c = addCard('chat', { title: a.title, system: a.system, ...(a.provider && providerCfg(a.provider) ? { provider: a.provider, model: a.model || '' } : {}) }, at); at = nextTo(c); }
+    if (!S.settings.agentsTalk) { S.settings.agentsTalk = true; save(); toast('Turned on "agents can message each other" so the team can work together.'); }
+  };
 }
 function runTeam(from, text, hops) {
   const peers = teamPeers(from);
@@ -644,7 +681,7 @@ let settingsTab = 'providers';
 function openSettings(tab) {
   if (tab) settingsTab = tab;
   const st = S.settings;
-  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['voice', '🎙 Voice'], ['flows', '🤝 Flows & agents'], ['data', '💾 Data']];
+  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['plugins', '🧰 Plugins'], ['voice', '🎙 Voice'], ['flows', '🤝 Flows & agents'], ['data', '💾 Data']];
   let body = '';
   if (settingsTab === 'providers') {
     body = `<p class="hint">Keys stay in this browser (localStorage) and go only to the provider you call. One OpenRouter key alone unlocks hundreds of models (GPT, Claude, Gemini, Grok, Llama, DeepSeek…).</p>
@@ -678,9 +715,25 @@ function openSettings(tab) {
       <h3>Custom CSS</h3><p class="hint">Anything else: restyle any part of the app. Example: <code>.card header { background: var(--accent); }</code></p>
       <textarea class="css" rows="6" style="width:100%;font-family:monospace">${esc(st.customCss)}</textarea>`;
   } else if (settingsTab === 'skills') {
-    body = `<p class="hint">Write an instruction once and reuse it: start a message with <code>/name</code> and it gets added in front. Mention a card on the same canvas with <code>@Card title</code> to give the AI its contents.</p>
-      ${S.skills.map((s, i) => `<div class="row" data-s="${i}"><span><input class="sname" value="${esc(s.name)}" style="width:100%"><button class="rm">🗑 Remove</button></span><textarea class="stext" rows="3">${esc(s.text)}</textarea></div>`).join('')}
-      <button class="add-skill">＋ Add skill</button>`;
+    const fromPlugins = allSkills().filter(k => k.plugin);
+    body = `<p class="hint">Skills work like Claude's: a name, a short description and instructions. Use one yourself by starting a message with <code>/name</code>. Tick <b>AI can load it</b> and every chat sees its description and loads the instructions by itself when they fit the request. You can import <code>SKILL.md</code> files made for Claude Code. (To give the AI a card's contents, mention it with <code>@Card title</code>.)</p>
+      <p><button class="imp-skill">⬆ Import SKILL.md files…</button><input type="file" class="skillfile" accept=".md,text/markdown,text/plain" multiple hidden> <button class="add-skill">＋ New skill</button></p>
+      ${S.skills.map((k, i) => `<div data-s="${i}" style="border-top:1px solid var(--border);padding-top:6px">
+        <div class="row"><label>Name</label><input class="sname" value="${esc(k.name)}"></div>
+        <div class="row"><label>Description</label><input class="sdesc" value="${esc(k.description || '')}" placeholder="What is it for? The AI reads this to decide."></div>
+        <div class="row"><label>Instructions</label><textarea class="stext" rows="4">${esc(k.text)}</textarea></div>
+        <div class="row"><label><input type="checkbox" class="sauto" ${k.auto ? 'checked' : ''}> AI can load it</label><span><button class="sexp">⬇ SKILL.md</button> <button class="rm">🗑 Remove</button></span></div></div>`).join('')}
+      ${fromPlugins.length ? `<h3>From plugins</h3>${fromPlugins.map(k => `<p><code>/${esc(k.name)}</code> ${esc(k.description)} <span class="hint">(${esc(k.plugin)}${k.auto ? ', AI can load it' : ''})</span></p>`).join('')}` : ''}`;
+  } else if (settingsTab === 'plugins') {
+    const count = p => [p.agents.length && `${p.agents.length} agents`, p.skills.length && `${p.skills.length} skills`, p.cards.length && `${p.cards.length} cards`, p.css && 'a look'].filter(Boolean).join(' · ');
+    const avail = CATALOG.filter(c => !S.plugins.some(p => p.id === c.id));
+    body = `<p class="hint">Plugins add skills, ready-made agents, live cards and looks. Use their agents and cards with <b>🧰 From plugins</b> in the sidebar. Plugins are data only: they can't run code in Mosaic or read your keys (their cards run in a sandbox).</p>
+      <h3>Installed</h3>${S.plugins.length ? S.plugins.map((p, i) => `<div class="row" data-pl="${i}"><label><input type="checkbox" class="pon" ${p.enabled ? 'checked' : ''}> <b>${esc(p.name)}</b> <span class="hint">v${esc(p.version)}</span></label><span><span class="hint">${esc(p.description)} · ${count(p)}</span><br><button class="pexp">⬇ Export</button> <button class="prm">🗑 Remove</button></span></div>`).join('') : '<p class="hint">None yet.</p>'}
+      ${avail.length ? `<h3>Get plugins</h3>${avail.map(p => `<div class="row"><label><b>${esc(p.name)}</b></label><span><span class="hint">${esc(p.description)}</span><br><button class="pget" data-id="${p.id}">＋ Install</button></span></div>`).join('')}` : ''}
+      <h3>Install from elsewhere</h3>
+      <p><button class="pfile-btn">⬆ From a file (.json)…</button><input type="file" class="pfile" accept=".json,application/json" hidden> <button class="purl">🔗 From a link…</button></p>
+      <h3>Make your own</h3><p class="hint">Bundle your skills into a plugin file to share with friends, or write one by hand (format in the README).</p>
+      <p><button class="pmine">⬇ Export my skills as a plugin</button></p>`;
   } else if (settingsTab === 'voice') {
     const sttProviders = providerList().filter(p => (p.kind === 'openai' || p.kind === 'google') && p.id !== 'local');
     body = `<p class="hint">Click 🎙 in a chat (or press Ctrl+M), speak, then click again. One AI turns your voice into text, and if you like, a second AI cleans it up (removes "um", fixes punctuation, uses your spellings), like Wispr Flow. The text goes into the message box so you can check it before sending.</p>
@@ -752,11 +805,46 @@ function openSettings(tab) {
   on('.css', 'oninput', e => { st.customCss = e.target.value; persist(); });
   $$('[data-s]', sheet).forEach(row => {
     const s = S.skills[row.dataset.s];
-    row.querySelector('.sname').oninput = e => { s.name = e.target.value.replace(/\s+/g, '-'); save(); };
+    row.querySelector('.sname').onchange = e => { s.name = slug(e.target.value) || s.name; e.target.value = s.name; save(); };
+    row.querySelector('.sdesc').oninput = e => { s.description = e.target.value; save(); };
     row.querySelector('.stext').oninput = e => { s.text = e.target.value; save(); };
+    row.querySelector('.sauto').onchange = e => { s.auto = e.target.checked; save(); };
+    row.querySelector('.sexp').onclick = () => download(`${s.name}-SKILL.md`, toSkillMd(s), 'text/markdown');
     row.querySelector('.rm').onclick = () => { S.skills = S.skills.filter(x => x !== s); save(); openSettings(); };
   });
-  on('.add-skill', 'onclick', () => { S.skills.push({ name: 'skill-' + (S.skills.length + 1), text: '' }); save(); openSettings(); });
+  on('.add-skill', 'onclick', () => { S.skills.unshift({ name: 'skill-' + (S.skills.length + 1), description: '', text: '', auto: false }); save(); openSettings(); });
+  on('.imp-skill', 'onclick', () => sheet.querySelector('.skillfile').click());
+  on('.skillfile', 'onchange', async e => {
+    let n = 0;
+    for (const f of e.target.files) {
+      const k = parseSkillMd(await f.text(), f.name.replace(/(-?SKILL)?\.md$/i, '') || 'skill');
+      if (!k.text) continue;
+      const old = S.skills.findIndex(x => x.name === k.name);
+      if (old >= 0) S.skills[old] = { ...S.skills[old], ...k }; else S.skills.unshift({ ...k, auto: true });
+      n++;
+    }
+    save(); openSettings(); toast(`${n} skill${n === 1 ? '' : 's'} imported.`);
+  });
+  $$('[data-pl]', sheet).forEach(row => {
+    const p = S.plugins[row.dataset.pl];
+    row.querySelector('.pon').onchange = e => { p.enabled = e.target.checked; save(); applyAppearance(); };
+    row.querySelector('.pexp').onclick = () => { const { enabled, ...plain } = p; download(`${p.id}.mosaic-plugin.json`, JSON.stringify(plain, null, 2)); };
+    row.querySelector('.prm').onclick = () => { if (confirm(`Remove the plugin "${p.name}"?`)) { S.plugins = S.plugins.filter(x => x !== p); save(); applyAppearance(); openSettings(); } };
+  });
+  $$('.pget', sheet).forEach(b => b.onclick = () => { installPlugin(CATALOG.find(c => c.id === b.dataset.id)); openSettings(); });
+  on('.pfile-btn', 'onclick', () => sheet.querySelector('.pfile').click());
+  on('.pfile', 'onchange', e => {
+    const f = e.target.files[0]; if (!f) return;
+    f.text().then(t => { installPlugin(JSON.parse(t)); openSettings(); }).catch(err => toast('Not a valid plugin: ' + err.message));
+  });
+  on('.purl', 'onclick', async () => {
+    const u = await ask('Link to a plugin .json file (https://…)', 'https://');
+    if (!u || !/^https:\/\//i.test(u)) return u && toast('The link must start with https://');
+    try { const r = await fetch(u); if (!r.ok) throw new Error(r.status + ' ' + r.statusText); installPlugin(await r.json()); }
+    catch (err) { toast('Could not install: ' + err.message); }
+    openSettings('plugins');
+  });
+  on('.pmine', 'onclick', () => download('my-skills.mosaic-plugin.json', JSON.stringify({ name: 'My skills', version: '1.0.0', description: 'Skills shared from Mosaic', skills: S.skills }, null, 2)));
   const exportWs = withKeys => {
     const data = structuredClone(S);
     if (!withKeys) { for (const p of Object.values(data.providers)) delete p.key; for (const p of data.custom) delete p.key; }
@@ -793,7 +881,7 @@ function openPalette() {
     ['🗂 New canvas', newCanvasAct], ['⚙️ Settings', () => openSettings()], ['🎨 Appearance', () => openSettings('appearance')],
     ['🔑 Providers & keys', () => openSettings('providers')], ['⤢ Fit everything', zoomFit],
     ['↶ Restore last deleted', restoreLast], ['🤝 Toggle agents talking to each other', () => { S.settings.agentsTalk = !S.settings.agentsTalk; save(); toast(S.settings.agentsTalk ? 'Agents on a canvas can now message each other.' : 'Agents no longer message each other.'); }],
-    ['🎙 Voice settings', () => openSettings('voice')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
+    ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
   const items = [...S.canvases.flatMap(cv => cv.cards.map(c => ({
@@ -826,7 +914,7 @@ async function newCanvasAct() { const n = await ask('Canvas name', `Canvas ${S.c
 const ACTS = {
   'new-chat': () => addCard('chat'), 'new-note': () => addCard('note'), 'new-html': () => addCard('html', { editing: true }),
   'new-web': async () => { const u = await ask('Web address', 'https://'); if (u) addCard('web', { url: /^https?:\/\//.test(u) ? u : 'https://' + u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }); },
-  'new-canvas': newCanvasAct, palette: openPalette, settings: () => openSettings(),
+  'new-canvas': newCanvasAct, 'from-plugins': openPluginPicker, palette: openPalette, settings: () => openSettings(),
   'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-fit': zoomFit,

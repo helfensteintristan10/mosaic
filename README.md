@@ -58,7 +58,8 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Flows** | Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes to the next chat, is appended to a note, replaces a live card's HTML, or opens a link in a web card. Click an arrow to add an instruction for that step ("Review this:") or remove it. A loop stops after a hand-off limit you set. |
 | **Voice typing** | Click 🎙 in any chat (or Ctrl+M), speak, click again. Choose which AI listens (OpenAI Whisper / gpt-4o-transcribe, Groq Whisper, Google Gemini, or your own local Whisper server) and which AI cleans the text up (removes "um", fixes punctuation): the chat's own AI or any other. Add a **dictionary** of your own spellings (`mosaik => Mosaic`). Settings → Voice. Inspired by Wispr Flow and its open-source copies. |
 | **Agents talk to each other** | Turn on **Settings → Flows & agents → Agents on the same canvas can message each other**. Each chat then knows the others by name, and they talk in text right in their chats. `@@Reviewer: what do you think?` sends a message. `@@task Coder: build the login page` hands over a **task**: Coder does it, and the result comes back to the sender by itself. It goes on up to a limit you set. Mix any AIs: a Claude writer, a GPT reviewer, a Gemini tester. |
-| **Skills** | Saved instructions: `/review your text`. Edit them in Settings → Skills. |
+| **Skills** | Like Claude's skills: a name, a description and instructions. Start a message with `/name` to use one, or tick **AI can load it**: every chat then sees the descriptions and loads a skill's instructions by itself when it fits (it answers `@@skill name`, and Mosaic hands it the instructions). Import `SKILL.md` files made for Claude Code, or export your own. Settings → Skills. |
+| **Plugins** | Bundles of skills, ready-made agents, live cards and looks. Comes with *Code team* (Planner → Coder → Reviewer), *Writing studio*, *Handy cards* and *Neon skin*. Install more from a file or a link, turn them on and off, export them to share. Add their agents and cards with **🧰 From plugins**. Settings → Plugins. |
 | **@ mentions** | `@Note 1` adds that card's contents (note, chat transcript, HTML, link) to your message. |
 | **Focus** | ⤢ on a card, or press F, fills the screen with it. Esc goes back. |
 | **Find** | Ctrl+K searches every card, every chat's text, canvases and actions. |
@@ -67,6 +68,24 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Data** | Saved in your browser automatically. Export or import the whole workspace as JSON (with or without keys). |
 
 Shortcuts: `N` new chat · `Ctrl+M` voice typing · `F` focus · `Del` delete selected · `Ctrl+K` find · `Ctrl+,` settings · `Ctrl+Z` restore · `Esc` close.
+
+## Making a plugin
+
+A plugin is one JSON file. Everything is optional except `name`:
+
+```json
+{
+  "name": "My team",
+  "version": "1.0.0",
+  "description": "What it adds",
+  "skills": [{ "name": "tone-check", "description": "Check the tone of a text", "text": "Instructions…", "auto": true }],
+  "agents": [{ "title": "Researcher", "system": "You find facts and cite sources.", "provider": "anthropic", "model": "claude-sonnet-5-5" }],
+  "cards":  [{ "title": "Clock", "html": "<h1 id=t></h1><script>setInterval(()=>t.textContent=new Date().toLocaleTimeString(),1000)</script>" }],
+  "css": ".card header { font-style: italic; }"
+}
+```
+
+Plugins are data, not code. They can't run scripts in Mosaic or read your keys. Their cards run in a sandbox, and their CSS can't load anything from the internet.
 
 ## Limits worth knowing
 
