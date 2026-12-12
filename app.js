@@ -354,16 +354,16 @@ function expandPrompt(text, c) {
   return ctx.length ? `${out}\n\nContext:\n${ctx.join('\n\n')}` : out;
 }
 
-async function sendChat(c, text, hops = 0) {
+async function sendChat(c, text, hops = 0, replyTo = null) {
   const expanded = expandPrompt(text, c);
   c.messages.push({ role: 'user', content: expanded, shown: expanded === text ? undefined : text });
-  return runTurn(c, hops);
+  return runTurn(c, hops, replyTo);
 }
 function retry(c) {
   while (c.messages.length && c.messages.at(-1).role !== 'user') c.messages.pop();
   if (c.messages.length) runTurn(c, 0);
 }
-async function runTurn(c, hops) {
+async function runTurn(c, hops, replyTo = null) {
   const cfg = providerCfg(c.provider);
   const fail = msg => { c.messages.push({ role: 'assistant', error: msg }); save(); refreshMsgs(c); };
   if (!cfg) return fail('Unknown provider. Pick one in the title bar.');
@@ -387,16 +387,19 @@ async function runTurn(c, hops) {
     rerenderCard(c);
   }
   if (!reply.error && reply.content) { runFlow(c, reply.content, hops); runTeam(c, reply.content, hops); }
+  // A task's result goes back to the agent that asked for it.
+  const asker = replyTo && findCard(replyTo)[0];
+  if (asker) deliver(asker, `Result of your task from "${c.title}":\n\n${reply.error ? '(it failed: ' + reply.error + ')' : reply.content}`, hops + 1);
   const next = inbox.get(c.id)?.shift();
-  if (next) sendChat(c, next.text, next.hops);
+  if (next) sendChat(c, next.text, next.hops, next.replyTo);
 }
 
 // A message for a chat that is still answering waits its turn instead of being lost.
 const inbox = new Map();
-function deliver(t, text, hops) {
-  if (!running.has(t.id)) return sendChat(t, text, hops);
+function deliver(t, text, hops, replyTo = null) {
+  if (!running.has(t.id)) return sendChat(t, text, hops, replyTo);
   if (!inbox.has(t.id)) inbox.set(t.id, []);
-  inbox.get(t.id).push({ text, hops });
+  inbox.get(t.id).push({ text, hops, replyTo });
 }
 
 function teamPeers(c) {
@@ -414,7 +417,11 @@ function runTeam(from, text, hops) {
   const msgs = parseAgentMessages(text, peers.map(p => p.title));
   if (!msgs.length) return;
   if (hops >= S.settings.flowMaxHops) return toast(`Agents stopped after ${hops} messages in a row (limit in Settings → Flows & agents).`);
-  for (const m of msgs) deliver(peers.find(p => p.title === m.to), `Message from "${from.title}":\n\n${m.text}`, hops + 1);
+  for (const m of msgs) {
+    const to = peers.find(p => p.title === m.to);
+    if (m.task) deliver(to, `Task from "${from.title}":\n\n${m.text}`, hops + 1, from.id);
+    else deliver(to, `Message from "${from.title}":\n\n${m.text}`, hops + 1);
+  }
 }
 
 // ---------- voice typing ----------
@@ -690,7 +697,7 @@ function openSettings(tab) {
   } else if (settingsTab === 'flows') {
     body = `<h3>Agents talk to each other</h3>
       <div class="row"><label>Agents on the same canvas can message each other</label><input type="checkbox" class="chk" data-k="agentsTalk" ${st.agentsTalk ? 'checked' : ''}></div>
-      <p class="hint">Each chat is told the names of the other chats on its canvas. When one writes a line like <code>@@Reviewer: please check this</code>, the chat called "Reviewer" gets it, can answer the same way, and so on, until the limit below. Tip: give your chats clear names and roles (⚙ → System prompt), then ask one of them to start.</p>
+      <p class="hint">Each chat is told the names of the other chats on its canvas. They talk in text, right in their chats: <code>@@Reviewer: what do you think?</code> sends a message, and <code>@@task Coder: build the login page</code> hands over a task, whose result comes back to the sender by itself. It goes on until the limit below. Tip: give your chats clear names and roles (⚙ → System prompt), then ask one of them to start.</p>
       <h3>Flows</h3><p class="hint"><p class="hint">Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes on: into the next chat as a message, into a note as a new section, into a live card if it contains an html block, or into a web card if it contains a link. Click an arrow to add an instruction or remove it.</p>
       <div class="row"><label>Max hand-offs / agent messages in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
       <div class="row"><label>Enter sends (Shift+Enter = new line)</label><input type="checkbox" class="chk" data-k="sendOnEnter" ${st.sendOnEnter ? 'checked' : ''}></div>

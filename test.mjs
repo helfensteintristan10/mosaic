@@ -88,7 +88,10 @@ await assert.rejects(transcribeRequest({ kind: 'anthropic', label: 'Claude' }, a
 // agents talking
 assert.ok(teamPrompt('Writer', [{ title: 'Reviewer', label: 'Claude' }]).includes('- Reviewer (Claude)'));
 assert.deepEqual(parseAgentMessages('Draft done.\n@@reviewer: please check\nline two\n@@Nobody: x\n@@Reviewer: and this', ['Reviewer', 'Coder']),
-  [{ to: 'Reviewer', text: 'please check\nline two\n\nand this' }]);
+  [{ to: 'Reviewer', text: 'please check\nline two\n\nand this', task: false }]);
+assert.deepEqual(parseAgentMessages('@@task Coder: build it\n@@Coder: fyi', ['Coder']),
+  [{ to: 'Coder', text: 'build it', task: true }, { to: 'Coder', text: 'fyi', task: false }]);
+assert.ok(teamPrompt('A', [{ title: 'B', label: 'x' }]).includes('@@task Agent name:'));
 assert.deepEqual(parseAgentMessages('no messages here', ['Reviewer']), []);
 assert.deepEqual(parseAgentMessages('@@Reviewer:', ['Reviewer']), []);
 
