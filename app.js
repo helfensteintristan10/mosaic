@@ -1,0 +1,726 @@
+import { PROVIDERS, MODEL_HINTS, streamChat, listModels } from './providers.js';
+import { md, esc } from './markdown.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const uid = () => Math.random().toString(36).slice(2, 10);
+const STORE = 'mosaic.v1';
+
+const THEMES = {
+  dark:     { bg: '#0f1115', panel: '#171a21', card: '#1c2029', text: '#e6e8ee', muted: '#8a90a0', border: '#2a2f3a', accent: '#7c9cff' },
+  light:    { bg: '#f4f5f7', panel: '#ffffff', card: '#ffffff', text: '#1d2129', muted: '#69707d', border: '#dfe2e8', accent: '#3b6cff' },
+  midnight: { bg: '#070b1a', panel: '#0d1430', card: '#111a3d', text: '#dfe6ff', muted: '#7d89b8', border: '#1f2b5c', accent: '#8f7cff' },
+  forest:   { bg: '#0d1612', panel: '#13201a', card: '#172a21', text: '#e2efe7', muted: '#86a395', border: '#24392e', accent: '#5fd39a' },
+  sunset:   { bg: '#1a1014', panel: '#24161c', card: '#2c1a22', text: '#fbe9ee', muted: '#b48a98', border: '#40252f', accent: '#ff8a5c' },
+  paper:    { bg: '#f3eee3', panel: '#fbf8f1', card: '#fffdf8', text: '#2b2620', muted: '#7d7466', border: '#e2d9c7', accent: '#b4652f' },
+  mono:     { bg: '#000000', panel: '#0b0b0b', card: '#111111', text: '#f2f2f2', muted: '#8c8c8c', border: '#2b2b2b', accent: '#ffffff' },
+  ocean:    { bg: '#06161d', panel: '#0a222c', card: '#0e2b38', text: '#dff5ff', muted: '#7fa9bb', border: '#18414f', accent: '#2ec4e6' },
+};
+const FONTS = { 'System': 'system-ui, sans-serif', 'Inter': 'Inter, system-ui, sans-serif', 'Serif': 'Georgia, "Times New Roman", serif', 'Mono': 'ui-monospace, Menlo, Consolas, monospace', 'Rounded': '"SF Pro Rounded", "Nunito", system-ui, sans-serif' };
+const CARD_SIZE = { chat: [440, 560], note: [340, 320], html: [420, 380], web: [560, 460] };
+
+function newCanvas(name) { return { id: uid(), name, cards: [], arrows: [], view: { x: 40, y: 40, z: 1 } }; }
+function defaults() {
+  const c = newCanvas('Main');
+  return {
+    v: 1,
+    settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true },
+    providers: {},  // id -> { key, base } overrides for built-ins
+    custom: [],     // [{ id, label, kind, base, key }]
+    skills: [
+      { name: 'review', text: 'Review the following carefully. List bugs and risks first, then improvements.' },
+      { name: 'eli5', text: 'Explain this simply, as if I were new to the topic:' },
+      { name: 'card', text: 'Build this as one self-contained HTML file (inline CSS and JS, no external files) in a single ```html code block, so I can pin it as a live card:' },
+    ],
+    canvases: [c], active: c.id, trash: [],
+  };
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE));
+    if (s && s.v === 1 && s.canvases?.length) { const d = defaults(); return { ...d, ...s, settings: { ...d.settings, ...s.settings } }; }
+  } catch {}
+  return defaults();
+}
+let S = load();
+let saveTimer;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem(STORE, JSON.stringify(S)); }
+    catch (e) { toast('Could not save: ' + e.message); }
+  }, 250);
+}
+
+const running = new Map(); // card id -> AbortController
+let selected = null, focusId = null;
+const canvas = () => S.canvases.find(c => c.id === S.active) || S.canvases[0];
+const findCard = id => { for (const c of S.canvases) { const k = c.cards.find(x => x.id === id); if (k) return [k, c]; } return []; };
+
+// ---------- providers ----------
+function providerList() {
+  return [...Object.entries(PROVIDERS).map(([id, p]) => ({ id, ...p })), ...S.custom];
+}
+function providerCfg(id) {
+  const custom = S.custom.find(p => p.id === id);
+  if (custom) return custom;
+  const p = PROVIDERS[id];
+  if (!p) return null;
+  const o = S.providers[id] || {};
+  return { id, ...p, base: (o.base || p.base).replace(/\/+$/, ''), key: o.key || '' };
+}
+
+// ---------- appearance ----------
+function applyAppearance() {
+  const st = S.settings, t = THEMES[st.theme] || THEMES.dark, r = document.documentElement.style;
+  for (const [k, v] of Object.entries(t)) r.setProperty('--' + k, v);
+  if (st.accent) r.setProperty('--accent', st.accent);
+  r.setProperty('--font', FONTS[st.font] || st.font);
+  r.setProperty('--fs', st.fontSize + 'px');
+  r.setProperty('--radius', st.radius + 'px');
+  r.setProperty('--card-alpha', st.cardOpacity);
+  r.setProperty('--blur', st.blur + 'px');
+  document.body.classList.toggle('grid', !!st.grid);
+  document.body.classList.toggle('compact', !!st.compact);
+  document.body.classList.toggle('canvas-only', !!st.canvasOnly);
+  const wp = $('#wallpaper'), url = (st.wallpaper || '').trim();
+  wp.innerHTML = ''; wp.style.backgroundImage = '';
+  if (/\.(mp4|webm|mov)(\?|$)/i.test(url)) {
+    const v = document.createElement('video');
+    Object.assign(v, { src: url, autoplay: true, loop: true, muted: true, playsInline: true });
+    wp.append(v);
+  } else if (/^(https?:|data:image\/)/i.test(url)) wp.style.backgroundImage = `url("${url.replace(/"/g, '%22')}")`;
+  else if (url) wp.style.background = url; // any CSS background, e.g. a gradient
+  $('#custom-css').textContent = st.customCss || '';
+}
+
+// ---------- canvas view ----------
+const vp = $('#viewport'), world = $('#world');
+function applyView() {
+  const v = canvas().view;
+  world.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.z})`;
+  vp.style.setProperty('--z', v.z);
+  vp.style.setProperty('--gx', v.x + 'px');
+  vp.style.setProperty('--gy', v.y + 'px');
+  $('#zoom-label').textContent = Math.round(v.z * 100) + '%';
+}
+function toWorld(sx, sy) {
+  const r = vp.getBoundingClientRect(), v = canvas().view;
+  return { x: (sx - r.left - v.x) / v.z, y: (sy - r.top - v.y) / v.z };
+}
+function zoomAt(f, sx, sy) {
+  const v = canvas().view, r = vp.getBoundingClientRect();
+  const nz = Math.min(3, Math.max(0.15, v.z * f));
+  const px = sx - r.left, py = sy - r.top;
+  v.x = px - (px - v.x) * (nz / v.z); v.y = py - (py - v.y) * (nz / v.z); v.z = nz;
+  applyView(); save();
+}
+function zoomFit() {
+  const cs = canvas().cards, v = canvas().view;
+  if (!cs.length) { Object.assign(v, { x: 40, y: 40, z: 1 }); return applyView(); }
+  const minX = Math.min(...cs.map(c => c.x)), minY = Math.min(...cs.map(c => c.y));
+  const maxX = Math.max(...cs.map(c => c.x + c.w)), maxY = Math.max(...cs.map(c => c.y + c.h));
+  const r = vp.getBoundingClientRect();
+  v.z = Math.min(1.5, Math.max(0.15, Math.min((r.width - 80) / (maxX - minX), (r.height - 80) / (maxY - minY))));
+  v.x = 40 - minX * v.z + ((r.width - 80) - (maxX - minX) * v.z) / 2;
+  v.y = 40 - minY * v.z + ((r.height - 80) - (maxY - minY) * v.z) / 2;
+  applyView(); save();
+}
+
+// ---------- rendering ----------
+function render() {
+  renderCanvasList();
+  applyView();
+  const host = $('#cards'); host.innerHTML = ''; $('#focus-layer').innerHTML = '';
+  for (const c of canvas().cards) (c.id === focusId ? $('#focus-layer') : host).append(cardEl(c));
+  $('#empty-hint').hidden = canvas().cards.length > 0;
+  drawArrows();
+}
+function renderCanvasList() {
+  const ul = $('#canvas-list'); ul.innerHTML = '';
+  for (const c of S.canvases) {
+    const li = document.createElement('li');
+    li.className = c.id === S.active ? 'active' : '';
+    li.innerHTML = `<button class="name">${esc(c.name)}</button><button class="x" title="Delete canvas" aria-label="Delete canvas">×</button>`;
+    li.querySelector('.name').onclick = () => { S.active = c.id; focusId = null; save(); render(); };
+    li.querySelector('.name').ondblclick = () => { const n = prompt('Rename canvas', c.name); if (n) { c.name = n; save(); renderCanvasList(); } };
+    li.querySelector('.x').onclick = () => {
+      if (S.canvases.length === 1) return toast('Keep at least one canvas.');
+      if (!confirm(`Delete canvas "${c.name}" and its ${c.cards.length} cards?`)) return;
+      S.canvases = S.canvases.filter(x => x !== c);
+      if (S.active === c.id) S.active = S.canvases[0].id;
+      save(); render();
+    };
+    ul.append(li);
+  }
+}
+
+function cardEl(c) {
+  const el = document.createElement('div');
+  el.className = `card type-${c.type}` + (c.id === selected ? ' selected' : '') + (running.has(c.id) ? ' busy' : '');
+  el.dataset.id = c.id;
+  Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
+  const icon = { chat: '💬', note: '📝', html: '🧩', web: '🌐' }[c.type];
+  let extra = '';
+  if (c.type === 'chat') {
+    extra = `<select class="prov" title="AI provider">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === c.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
+      <input class="model" list="ml-${c.id}" value="${esc(c.model)}" placeholder="model" title="Model: type any model name"><datalist id="ml-${c.id}">${(MODEL_HINTS[c.provider] || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>
+      <button class="fetch" title="Load this provider's models" aria-label="Load models">⟳</button>
+      <button class="opts" title="Chat settings" aria-label="Chat settings">⚙</button>`;
+  } else if (c.type === 'note' || c.type === 'html') {
+    extra = `<button class="toggle" title="Edit / view">${c.editing ? '👁' : '✏️'}</button>`;
+  }
+  el.innerHTML = `<header><span aria-hidden="true">${icon}</span><span class="title" spellcheck="false">${esc(c.title)}</span>${extra}
+    <button class="max" title="Focus (F)" aria-label="Focus">${c.id === focusId ? '🗗' : '⤢'}</button>
+    <button class="del" title="Delete card" aria-label="Delete card">×</button></header>
+    <div class="body"></div><div class="port" title="Drag to another card to connect a flow"></div><div class="resize"></div>`;
+  fillBody(el, c);
+  bindCard(el, c);
+  return el;
+}
+
+function fillBody(el, c) {
+  const body = el.querySelector('.body');
+  body.className = 'body ' + c.type;
+  if (c.type === 'chat') {
+    body.innerHTML = `${c.showOpts ? `<div class="chat-opts">
+        <label>System prompt</label><textarea class="sys" placeholder="Who should this agent be?">${esc(c.system || '')}</textarea>
+        <label>Temperature</label><input class="temp" type="number" step="0.1" min="0" max="2" placeholder="model default" value="${esc(c.temperature ?? '')}">
+        <label>Max tokens</label><input class="maxt" type="number" min="1" placeholder="8192" value="${esc(c.maxTokens ?? '')}">
+        <label></label><div><button class="clear">🧹 Clear chat</button> <button class="dup">⧉ Duplicate</button> <button class="export">⬇ Export .md</button></div>
+      </div>` : ''}
+      <div class="msgs" aria-live="polite"></div>
+      <form class="composer"><textarea rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card"></textarea>
+      ${running.has(c.id) ? '<button type="button" class="stop">■ Stop</button>' : '<button class="send">Send</button>'}</form>`;
+    renderMsgs(el, c);
+  } else if (c.type === 'note') {
+    body.innerHTML = c.editing ? `<textarea placeholder="Markdown note…">${esc(c.text || '')}</textarea>` : `<div class="md">${md(c.text || '*Empty note: click ✏️ to write.*')}</div>`;
+  } else if (c.type === 'html') {
+    body.innerHTML = c.editing ? `<div class="html-edit" style="flex:1;display:flex"><textarea placeholder="<h1>Hello</h1>">${esc(c.code || '')}</textarea></div>` : '<iframe sandbox="allow-scripts allow-forms allow-modals" title="Live card"></iframe>';
+    const f = body.querySelector('iframe'); if (f) f.srcdoc = c.code || '<p style="font-family:sans-serif;color:#888">Empty card: click ✏️ to add HTML, or pin an ```html block from a chat.</p>';
+  } else if (c.type === 'web') {
+    body.innerHTML = `<form class="web-bar"><input value="${esc(c.url || '')}" placeholder="https://…"><button>Go</button><button type="button" class="open" title="Open in new tab">↗</button></form>
+      ${c.url ? '<iframe sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer" title="Web page"></iframe>' : '<p class="hint" style="padding:12px">Some sites refuse to be shown inside other pages; use ↗ for those.</p>'}`;
+    const f = body.querySelector('iframe'); if (f) f.src = c.url;
+  }
+}
+
+function renderMsgs(el, c) {
+  const box = el.querySelector('.msgs'); if (!box) return;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.innerHTML = c.messages.length ? '' : `<p class="hint">New chat on <b>${esc(providerCfg(c.provider)?.label || c.provider)}</b>${c.model ? ' · ' + esc(c.model) : ''}. Type a message below.</p>`;
+  c.messages.forEach((m, i) => {
+    const d = document.createElement('div');
+    d.className = 'msg ' + (m.error ? 'error' : m.role);
+    if (m.role === 'user') d.textContent = m.shown ?? m.content;
+    else if (m.error) {
+      d.textContent = '⚠ ' + m.error;
+      if (i === c.messages.length - 1) { const b = document.createElement('button'); b.textContent = '↻ Retry'; b.onclick = () => retry(c); d.append(document.createElement('br'), b); }
+    }
+    else {
+      d.innerHTML = `<div class="md">${md(m.content) || '<span class="hint">…</span>'}</div>`;
+      $$('pre', d).forEach(pre => {
+        const b = document.createElement('button'), code = pre.querySelector('code').textContent; b.className = 'pin';
+        if (pre.dataset.lang === 'html' || pre.dataset.lang === 'svg') { b.textContent = '📌 Pin as card'; b.onclick = () => addCard('html', { code, title: 'Card from ' + c.title }, nextTo(c)); }
+        else { b.textContent = 'Copy'; b.onclick = () => navigator.clipboard.writeText(code).then(() => toast('Copied')); }
+        pre.append(b);
+      });
+      if (!m.pending) {
+        const meta = document.createElement('div'); meta.className = 'meta';
+        meta.innerHTML = `<span>${esc(m.model || '')}</span><button data-a="copy">Copy</button><button data-a="note">→ Note</button>${i === c.messages.length - 1 ? '<button data-a="retry">↻ Retry</button>' : ''}`;
+        meta.onclick = e => {
+          const a = e.target.dataset.a;
+          if (a === 'copy') navigator.clipboard.writeText(m.content).then(() => toast('Copied'));
+          if (a === 'note') addCard('note', { text: m.content, title: 'From ' + c.title }, nextTo(c));
+          if (a === 'retry') retry(c);
+        };
+        d.append(meta);
+      }
+    }
+    box.append(d);
+  });
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+const rafs = new Map();
+function refreshMsgs(c) {
+  if (rafs.has(c.id)) return;
+  rafs.set(c.id, requestAnimationFrame(() => { rafs.delete(c.id); const el = cardDom(c.id); if (el) renderMsgs(el, c); }));
+}
+const cardDom = id => document.querySelector(`.card[data-id="${id}"]`);
+function rerenderCard(c) { const el = cardDom(c.id); if (el) el.replaceWith(cardEl(c)); drawArrows(); }
+
+function bindCard(el, c) {
+  const h = el.querySelector('header'), title = el.querySelector('.title');
+  el.addEventListener('pointerdown', () => select(c.id));
+  title.ondblclick = e => { e.stopPropagation(); title.contentEditable = 'true'; title.focus(); document.getSelection().selectAllChildren(title); };
+  title.onblur = () => { title.contentEditable = 'false'; c.title = title.textContent.trim() || c.title; save(); };
+  title.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); title.blur(); } };
+  h.ondblclick = e => { if (e.target === h) toggleFocus(c.id); };
+  h.addEventListener('pointerdown', e => {
+    if (e.target.closest('button,select,input') || title.isContentEditable || c.id === focusId) return;
+    dragPointer(e, (dx, dy) => { c.x += dx; c.y += dy; el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; drawArrows(); });
+  });
+  el.querySelector('.resize').addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    dragPointer(e, (dx, dy) => { c.w = Math.max(220, c.w + dx); c.h = Math.max(120, c.h + dy); el.style.width = c.w + 'px'; el.style.height = c.h + 'px'; drawArrows(); });
+  });
+  el.querySelector('.port').addEventListener('pointerdown', e => startConnect(e, c));
+  el.querySelector('.del').onclick = () => deleteCard(c.id);
+  el.querySelector('.max').onclick = () => toggleFocus(c.id);
+  const tg = el.querySelector('.toggle');
+  if (tg) tg.onclick = () => { c.editing = !c.editing; save(); rerenderCard(c); };
+
+  if (c.type === 'chat') {
+    el.querySelector('.prov').onchange = e => { c.provider = e.target.value; c.model = ''; save(); rerenderCard(c); };
+    el.querySelector('.model').onchange = e => { c.model = e.target.value.trim(); save(); };
+    el.querySelector('.fetch').onclick = async () => {
+      const cfg = providerCfg(c.provider);
+      try {
+        const ms = await listModels(cfg);
+        el.querySelector('datalist').innerHTML = ms.map(m => `<option value="${esc(m)}">`).join('');
+        toast(`${ms.length} models loaded: click the model box to pick one.`);
+      } catch (e) { toast('Could not load models: ' + e.message.slice(0, 200)); }
+    };
+    el.querySelector('.opts').onclick = () => { c.showOpts = !c.showOpts; save(); fillBody(el, c); bindBody(el, c); };
+    bindBody(el, c);
+  } else if (c.type === 'note') {
+    const ta = el.querySelector('textarea'); if (ta) ta.oninput = () => { c.text = ta.value; save(); };
+  } else if (c.type === 'html') {
+    const ta = el.querySelector('textarea'); if (ta) ta.oninput = () => { c.code = ta.value; save(); };
+  } else if (c.type === 'web') {
+    el.querySelector('.web-bar').onsubmit = e => {
+      e.preventDefault();
+      let u = el.querySelector('.web-bar input').value.trim();
+      if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+      c.url = u; save(); rerenderCard(c);
+    };
+    el.querySelector('.open').onclick = () => c.url && window.open(c.url, '_blank', 'noopener');
+  }
+}
+
+function bindBody(el, c) {
+  const form = el.querySelector('.composer'), ta = form.querySelector('textarea');
+  ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; };
+  ta.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey && S.settings.sendOnEnter) { e.preventDefault(); form.requestSubmit(); }
+  };
+  form.onsubmit = e => {
+    e.preventDefault();
+    const t = ta.value.trim(); if (!t || running.has(c.id)) return;
+    ta.value = ''; sendChat(c, t);
+  };
+  const stop = form.querySelector('.stop'); if (stop) stop.onclick = () => running.get(c.id)?.abort();
+  const sys = el.querySelector('.sys'); if (sys) sys.oninput = () => { c.system = sys.value; save(); };
+  const temp = el.querySelector('.temp'); if (temp) temp.oninput = () => { c.temperature = temp.value; save(); };
+  const maxt = el.querySelector('.maxt'); if (maxt) maxt.oninput = () => { c.maxTokens = maxt.value; save(); };
+  const clr = el.querySelector('.clear'); if (clr) clr.onclick = () => { if (confirm('Clear this chat?')) { c.messages = []; save(); renderMsgs(el, c); } };
+  const dup = el.querySelector('.dup'); if (dup) dup.onclick = () => addCard('chat', { ...structuredClone(c), id: undefined, title: c.title + ' (copy)', showOpts: false }, nextTo(c));
+  const ex = el.querySelector('.export'); if (ex) ex.onclick = () => download(`${c.title}.md`, c.messages.map(m => `## ${m.role}\n\n${m.shown ?? m.content}`).join('\n\n'), 'text/markdown');
+}
+
+// ---------- chat + flows ----------
+function expandPrompt(text, c) {
+  let out = text;
+  const m = text.match(/^\/([\w-]+)\s*/);
+  if (m) {
+    const sk = S.skills.find(s => s.name.toLowerCase() === m[1].toLowerCase());
+    if (sk) out = sk.text + '\n\n' + text.slice(m[0].length);
+  }
+  const ctx = [];
+  for (const k of canvas().cards) {
+    if (k.id === c.id || !text.includes('@' + k.title)) continue;
+    if (k.type === 'note') ctx.push(`--- Note "${k.title}" ---\n${k.text || ''}`);
+    else if (k.type === 'chat') ctx.push(`--- Chat "${k.title}" ---\n` + k.messages.filter(x => !x.error).map(x => `${x.role}: ${x.shown ?? x.content}`).join('\n\n'));
+    else if (k.type === 'html') ctx.push(`--- Card "${k.title}" (HTML) ---\n${k.code || ''}`);
+    else if (k.type === 'web') ctx.push(`--- Web page "${k.title}" ---\n${k.url || ''}`);
+  }
+  return ctx.length ? `${out}\n\nContext:\n${ctx.join('\n\n')}` : out;
+}
+
+async function sendChat(c, text, hops = 0) {
+  const expanded = expandPrompt(text, c);
+  c.messages.push({ role: 'user', content: expanded, shown: expanded === text ? undefined : text });
+  return runTurn(c, hops);
+}
+function retry(c) {
+  while (c.messages.length && c.messages.at(-1).role !== 'user') c.messages.pop();
+  if (c.messages.length) runTurn(c, 0);
+}
+async function runTurn(c, hops) {
+  const cfg = providerCfg(c.provider);
+  const fail = msg => { c.messages.push({ role: 'assistant', error: msg }); save(); refreshMsgs(c); };
+  if (!cfg) return fail('Unknown provider. Pick one in the title bar.');
+  if (!cfg.key && !cfg.noKey) return fail(`No API key for ${cfg.label}. Add it in Settings → Providers.`);
+  if (!c.model) return fail('Type a model name in the title bar (or press ⟳ to load the list).');
+  const history = c.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
+  const reply = { role: 'assistant', content: '', pending: true, model: c.model };
+  c.messages.push(reply);
+  const ctrl = new AbortController();
+  running.set(c.id, ctrl);
+  rerenderCard(c);
+  try {
+    await streamChat(cfg, { model: c.model, messages: history, system: c.system, temperature: c.temperature, maxTokens: c.maxTokens }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
+  } catch (e) {
+    if (e.name !== 'AbortError') { reply.error = e.message; delete reply.content; }
+  } finally {
+    delete reply.pending;
+    running.delete(c.id);
+    save();
+    rerenderCard(c);
+  }
+  if (!reply.error && reply.content) runFlow(c, reply.content, hops);
+}
+
+function runFlow(from, text, hops) {
+  const cv = findCard(from.id)[1]; if (!cv) return;
+  const outs = cv.arrows.filter(a => a.from === from.id);
+  if (!outs.length) return;
+  if (hops >= S.settings.flowMaxHops) return toast(`Flow stopped after ${hops} hand-offs (limit in Settings → Flows).`);
+  for (const a of outs) {
+    const t = cv.cards.find(k => k.id === a.to); if (!t) continue;
+    if (t.type === 'chat') {
+      if (running.has(t.id)) { toast(`"${t.title}" is busy, skipped.`); continue; }
+      sendChat(t, `${a.label ? a.label + '\n\n' : ''}Input from "${from.title}":\n\n${text}`, hops + 1);
+    } else if (t.type === 'note') {
+      t.text = `${t.text || ''}\n\n## From ${from.title} · ${new Date().toLocaleString()}\n\n${text}`.trim();
+      rerenderCard(t);
+    } else if (t.type === 'html') {
+      const m = text.match(/```(?:html|svg)[^\n]*\n([\s\S]*?)```/i);
+      if (m) { t.code = m[1]; rerenderCard(t); }
+    } else if (t.type === 'web') {
+      const m = text.match(/https?:\/\/[^\s)"'<>]+/);
+      if (m) { t.url = m[0]; rerenderCard(t); }
+    }
+  }
+  save();
+}
+
+// ---------- arrows ----------
+function anchor(c, side) { return side === 'out' ? { x: c.x + c.w, y: c.y + c.h / 2 } : { x: c.x, y: c.y + c.h / 2 }; }
+function curve(a, b) { const d = Math.max(60, Math.abs(b.x - a.x) / 2); return `M${a.x},${a.y} C${a.x + d},${a.y} ${b.x - d},${b.y} ${b.x},${b.y}`; }
+function drawArrows() {
+  const g = $('#arrow-paths'), cv = canvas(); g.innerHTML = '';
+  cv.arrows = cv.arrows.filter(a => cv.cards.some(k => k.id === a.from) && cv.cards.some(k => k.id === a.to));
+  for (const a of cv.arrows) {
+    const f = cv.cards.find(k => k.id === a.from), t = cv.cards.find(k => k.id === a.to);
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', curve(anchor(f, 'out'), anchor(t, 'in')));
+    const tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    tip.textContent = `${f.title} → ${t.title}${a.label ? ` (${a.label})` : ''}. Click to edit or remove.`;
+    p.append(tip);
+    p.onclick = e => openMenu(e.clientX, e.clientY, [
+      ['✏️ Instruction for the next step…', () => { const l = prompt('Text added before the hand-off (e.g. "Review this:")', a.label || ''); if (l !== null) { a.label = l.trim(); save(); drawArrows(); } }],
+      ['🗑 Remove arrow', () => { cv.arrows = cv.arrows.filter(x => x !== a); save(); drawArrows(); }],
+    ]);
+    g.append(p);
+  }
+}
+function startConnect(e, from) {
+  e.stopPropagation(); e.preventDefault();
+  const temp = $('#arrow-temp'), a = anchor(from, 'out');
+  const move = ev => { const p = toWorld(ev.clientX, ev.clientY); temp.setAttribute('d', curve(a, p)); };
+  const up = ev => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+    temp.setAttribute('d', '');
+    const id = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.card')?.dataset.id;
+    const cv = canvas();
+    if (!id || id === from.id) return;
+    if (cv.arrows.some(x => x.from === from.id && x.to === id)) return toast('Already connected.');
+    cv.arrows.push({ id: uid(), from: from.id, to: id });
+    save(); drawArrows();
+    toast('Connected: when this card finishes, its answer flows on.');
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}
+
+// ---------- card ops ----------
+function nextTo(c) { return { x: c.x + c.w + 60, y: c.y }; }
+function viewCenter() { const r = vp.getBoundingClientRect(); return toWorld(r.left + r.width / 2 - 200, r.top + r.height / 2 - 250); }
+function addCard(type, props = {}, at) {
+  const [w, h] = CARD_SIZE[type];
+  const p = at || viewCenter();
+  const n = canvas().cards.filter(k => k.type === type).length + 1;
+  const base = { chat: { title: `Chat ${n}`, provider: S.settings.defaultProvider, model: S.settings.defaultModel, messages: [], system: '' },
+                 note: { title: `Note ${n}`, text: '', editing: true },
+                 html: { title: `Card ${n}`, code: '', editing: false },
+                 web:  { title: `Web ${n}`, url: '' } }[type];
+  const c = { ...base, ...props, id: uid(), type, x: Math.round(p.x), y: Math.round(p.y), w: props.w || w, h: props.h || h };
+  if (type === 'chat') c.messages = (props.messages || []).filter(m => !m.pending);
+  canvas().cards.push(c);
+  selected = c.id; save(); render();
+  if (type === 'chat') cardDom(c.id)?.querySelector('.composer textarea')?.focus();
+  return c;
+}
+function deleteCard(id) {
+  const cv = canvas(), c = cv.cards.find(k => k.id === id); if (!c) return;
+  if (S.settings.confirmDelete && !confirm(`Delete "${c.title}"?`)) return;
+  running.get(id)?.abort();
+  S.trash.unshift({ card: c, canvas: cv.id, arrows: cv.arrows.filter(a => a.from === id || a.to === id), at: Date.now() });
+  S.trash = S.trash.slice(0, 30);
+  cv.cards = cv.cards.filter(k => k !== c);
+  if (focusId === id) focusId = null;
+  save(); render();
+  toast(`Deleted "${c.title}". Press Ctrl+Z to bring it back.`);
+}
+function restoreLast() {
+  const t = S.trash.shift(); if (!t) return toast('Nothing to restore.');
+  const cv = S.canvases.find(c => c.id === t.canvas) || canvas();
+  cv.cards.push(t.card); cv.arrows.push(...t.arrows); S.active = cv.id;
+  save(); render(); toast(`Restored "${t.card.title}".`);
+}
+function select(id) {
+  if (selected === id) return;
+  selected = id;
+  $$('.card').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
+}
+function toggleFocus(id) { focusId = focusId === id ? null : id; render(); }
+
+function dragPointer(e, onMove) {
+  e.preventDefault();
+  let lx = e.clientX, ly = e.clientY; const z = canvas().view.z;
+  const move = ev => { onMove((ev.clientX - lx) / z, (ev.clientY - ly) / z); lx = ev.clientX; ly = ev.clientY; };
+  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); save(); };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}
+
+// ---------- canvas interactions ----------
+vp.addEventListener('pointerdown', e => {
+  if (e.target.closest('.card, #zoom-ctl')) return;
+  closeMenu(); select(null);
+  if (e.button !== 0 && e.button !== 1) return;
+  vp.classList.add('panning');
+  const v = canvas().view; let lx = e.clientX, ly = e.clientY;
+  const move = ev => { v.x += ev.clientX - lx; v.y += ev.clientY - ly; lx = ev.clientX; ly = ev.clientY; applyView(); };
+  const up = () => { vp.classList.remove('panning'); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); save(); };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+});
+vp.addEventListener('wheel', e => {
+  const inCard = e.target.closest('.card');
+  if (inCard && !e.ctrlKey) return; // let card content scroll
+  e.preventDefault();
+  if (e.ctrlKey || !inCard) {
+    if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+    else { canvas().view.x -= e.deltaX; applyView(); save(); }
+  }
+}, { passive: false });
+vp.addEventListener('contextmenu', e => {
+  if (e.target.closest('.card')) return;
+  e.preventDefault();
+  const p = toWorld(e.clientX, e.clientY);
+  openMenu(e.clientX, e.clientY, [
+    ['💬 Chat here', () => addCard('chat', {}, p)],
+    ['📝 Note here', () => addCard('note', {}, p)],
+    ['🧩 Live card here', () => addCard('html', { editing: true }, p)],
+    ['🌐 Web page here', () => { const u = prompt('Web address', 'https://'); if (u) addCard('web', { url: u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }, p); }],
+    ['⤢ Fit everything', zoomFit],
+  ]);
+});
+
+// ---------- menus, modal, toast ----------
+function openMenu(x, y, items) {
+  const m = $('#menu'); m.innerHTML = '';
+  for (const [label, fn] of items) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { closeMenu(); fn(); }; m.append(b); }
+  m.hidden = false;
+  m.style.left = Math.min(x, innerWidth - 220) + 'px'; m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + 'px';
+}
+function closeMenu() { $('#menu').hidden = true; }
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) closeMenu(); });
+function openModal(html) { const m = $('#modal'); m.querySelector('.sheet').innerHTML = html; m.hidden = false; return m.querySelector('.sheet'); }
+function closeModal() { $('#modal').hidden = true; }
+$('#modal').addEventListener('pointerdown', e => { if (e.target.id === 'modal') closeModal(); });
+function toast(t) {
+  const d = document.createElement('div'); d.textContent = t; $('#toast').append(d);
+  setTimeout(() => d.remove(), 3800);
+}
+function download(name, text, type = 'application/json') {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name.replace(/[\\/:*?"<>|]/g, '_'); a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------- settings ----------
+let settingsTab = 'providers';
+function openSettings(tab) {
+  if (tab) settingsTab = tab;
+  const st = S.settings;
+  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['flows', '➡ Flows & behaviour'], ['data', '💾 Data']];
+  let body = '';
+  if (settingsTab === 'providers') {
+    body = `<p class="hint">Keys stay in this browser (localStorage) and go only to the provider you call. One OpenRouter key alone unlocks hundreds of models (GPT, Claude, Gemini, Grok, Llama, DeepSeek…).</p>
+      ${Object.entries(PROVIDERS).map(([id, p]) => `<div class="row three" data-p="${id}"><label>${esc(p.label)}</label>
+        <input type="password" class="key" placeholder="${p.noKey ? 'no key needed' : 'API key'}" value="${esc(S.providers[id]?.key || '')}" autocomplete="off">
+        <input class="base" placeholder="${esc(p.base)}" value="${esc(S.providers[id]?.base || '')}" title="Address (leave empty for default)">
+        <button class="test">Test</button></div>`).join('')}
+      <h3>Your own providers</h3>
+      <p class="hint">Any OpenAI-compatible server (vLLM, LiteLLM, Together, Fireworks, Azure via a proxy, a company gateway…), or another Anthropic/Gemini-style endpoint.</p>
+      ${S.custom.map((p, i) => `<div class="row three" data-c="${i}"><input class="label" value="${esc(p.label)}"><input type="password" class="key" placeholder="API key" value="${esc(p.key || '')}" autocomplete="off"><input class="base" value="${esc(p.base)}" placeholder="https://host/v1"><span><select class="kind">${['openai', 'anthropic', 'google'].map(k => `<option ${k === p.kind ? 'selected' : ''}>${k}</option>`).join('')}</select><button class="rm" aria-label="Remove">🗑</button></span></div>`).join('')}
+      <button class="add-custom">＋ Add provider</button>
+      <h3>New chats start with</h3>
+      <div class="row"><label>Provider</label><select class="defprov">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === st.defaultProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
+      <div class="row"><label>Model</label><input class="defmodel" value="${esc(st.defaultModel)}" placeholder="e.g. claude-sonnet-5-5"></div>`;
+  } else if (settingsTab === 'appearance') {
+    body = `<h3>Theme</h3><div class="swatches">${Object.entries(THEMES).map(([k, t]) => `<button data-theme="${k}" class="${k === st.theme ? 'on' : ''}" style="background:${t.bg};color:${t.text};box-shadow: inset 0 -14px 0 ${t.accent}">${k}</button>`).join('')}</div>
+      <div class="row"><label>Accent colour</label><span><input type="color" class="accent" value="${st.accent || THEMES[st.theme].accent}"> <button class="accent-reset">Theme default</button></span></div>
+      <div class="row"><label>Font</label><select class="font">${Object.keys(FONTS).map(f => `<option ${f === st.font ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
+      <div class="row"><label>Text size: <b class="v-fontSize">${st.fontSize}px</b></label><input type="range" min="11" max="20" class="num" data-k="fontSize" value="${st.fontSize}"></div>
+      <div class="row"><label>Corner roundness: <b class="v-radius">${st.radius}px</b></label><input type="range" min="0" max="28" class="num" data-k="radius" value="${st.radius}"></div>
+      <div class="row"><label>Card opacity: <b class="v-cardOpacity">${st.cardOpacity}</b></label><input type="range" min="0.3" max="1" step="0.05" class="num" data-k="cardOpacity" value="${st.cardOpacity}"></div>
+      <div class="row"><label>Card glass blur: <b class="v-blur">${st.blur}px</b></label><input type="range" min="0" max="30" class="num" data-k="blur" value="${st.blur}"></div>
+      <h3>Wallpaper</h3>
+      <div class="row"><label>Image/video link or CSS</label><input class="wallpaper" value="${esc(st.wallpaper)}" placeholder="https://…jpg, https://…mp4, or linear-gradient(…)"></div>
+      <div class="row"><label>Or a file</label><input type="file" class="wpfile" accept="image/*"></div>
+      <p class="hint">Tip: lower the card opacity and add blur for a frosted-glass look over your wallpaper.</p>
+      <h3>Layout</h3>
+      <div class="row"><label>Dot grid</label><input type="checkbox" class="chk" data-k="grid" ${st.grid ? 'checked' : ''}></div>
+      <div class="row"><label>Compact headers</label><input type="checkbox" class="chk" data-k="compact" ${st.compact ? 'checked' : ''}></div>
+      <div class="row"><label>Canvas only (hide sidebar)</label><input type="checkbox" class="chk" data-k="canvasOnly" ${st.canvasOnly ? 'checked' : ''}> <span class="hint">Ctrl+\\ toggles</span></div>
+      <h3>Custom CSS</h3><p class="hint">Anything else: restyle any part of the app. Example: <code>.card header { background: var(--accent); }</code></p>
+      <textarea class="css" rows="6" style="width:100%;font-family:monospace">${esc(st.customCss)}</textarea>`;
+  } else if (settingsTab === 'skills') {
+    body = `<p class="hint">Write an instruction once and reuse it: start a message with <code>/name</code> and it gets added in front. Mention a card on the same canvas with <code>@Card title</code> to give the AI its contents.</p>
+      ${S.skills.map((s, i) => `<div class="row" data-s="${i}"><span><input class="sname" value="${esc(s.name)}" style="width:100%"><button class="rm">🗑 Remove</button></span><textarea class="stext" rows="3">${esc(s.text)}</textarea></div>`).join('')}
+      <button class="add-skill">＋ Add skill</button>`;
+  } else if (settingsTab === 'flows') {
+    body = `<p class="hint">Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes on: into the next chat as a message, into a note as a new section, into a live card if it contains an html block, or into a web card if it contains a link. Click an arrow to add an instruction or remove it.</p>
+      <div class="row"><label>Max hand-offs in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
+      <div class="row"><label>Enter sends (Shift+Enter = new line)</label><input type="checkbox" class="chk" data-k="sendOnEnter" ${st.sendOnEnter ? 'checked' : ''}></div>
+      <div class="row"><label>Ask before deleting cards</label><input type="checkbox" class="chk" data-k="confirmDelete" ${st.confirmDelete ? 'checked' : ''}></div>`;
+  } else if (settingsTab === 'data') {
+    body = `<p class="hint">Everything lives in this browser. Back it up or move it to another computer as one file.</p>
+      <p><button class="exp">⬇ Export workspace (without keys)</button> <button class="exp-keys">⬇ Export with keys</button></p>
+      <p><label><button class="imp-btn">⬆ Import workspace…</button><input type="file" class="imp" accept=".json,application/json" hidden></label></p>
+      <p><button class="reset" style="color:#ff7b7b">Reset everything</button></p>`;
+  }
+  const sheet = openModal(`<h2>Settings</h2><div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === settingsTab ? 'on' : ''}">${l}</button>`).join('')}<span class="spacer"></span><button class="close">✕ Close</button></div>${body}`);
+  sheet.querySelector('.close').onclick = closeModal;
+  $$('[data-tab]', sheet).forEach(b => b.onclick = () => openSettings(b.dataset.tab));
+  const persist = () => { save(); applyAppearance(); };
+
+  $$('[data-p]', sheet).forEach(row => {
+    const id = row.dataset.p, o = () => (S.providers[id] ||= {});
+    row.querySelector('.key').oninput = e => { o().key = e.target.value.trim(); save(); };
+    row.querySelector('.base').oninput = e => { o().base = e.target.value.trim(); save(); };
+    row.querySelector('.test').onclick = () => testProvider(providerCfg(id));
+  });
+  $$('[data-c]', sheet).forEach(row => {
+    const p = S.custom[row.dataset.c];
+    row.querySelector('.label').oninput = e => { p.label = e.target.value; save(); };
+    row.querySelector('.key').oninput = e => { p.key = e.target.value.trim(); save(); };
+    row.querySelector('.base').oninput = e => { p.base = e.target.value.trim().replace(/\/+$/, ''); save(); };
+    row.querySelector('.kind').onchange = e => { p.kind = e.target.value; save(); };
+    row.querySelector('.rm').onclick = () => { S.custom = S.custom.filter(x => x !== p); save(); openSettings(); };
+  });
+  const on = (sel, ev, fn) => { const el = sheet.querySelector(sel); if (el) el[ev] = fn; };
+  on('.add-custom', 'onclick', () => { S.custom.push({ id: 'custom-' + uid(), label: 'My provider', kind: 'openai', base: '', key: '' }); save(); openSettings(); });
+  on('.defprov', 'onchange', e => { st.defaultProvider = e.target.value; save(); });
+  on('.defmodel', 'oninput', e => { st.defaultModel = e.target.value.trim(); save(); });
+  $$('[data-theme]', sheet).forEach(b => b.onclick = () => { st.theme = b.dataset.theme; st.accent = ''; persist(); openSettings(); });
+  on('.accent', 'oninput', e => { st.accent = e.target.value; persist(); });
+  on('.accent-reset', 'onclick', () => { st.accent = ''; persist(); openSettings(); });
+  on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
+  $$('.num', sheet).forEach(i => i.oninput = () => { st[i.dataset.k] = Number(i.value); const v = sheet.querySelector('.v-' + i.dataset.k); if (v) v.textContent = i.value + (/opacity/i.test(i.dataset.k) ? '' : 'px'); persist(); });
+  $$('.chk', sheet).forEach(i => i.onchange = () => { st[i.dataset.k] = i.checked; persist(); });
+  on('.wallpaper', 'onchange', e => { st.wallpaper = e.target.value.trim(); persist(); });
+  on('.wpfile', 'onchange', e => {
+    const f = e.target.files[0]; if (!f) return;
+    if (f.size > 3e6) return toast('That picture is over 3 MB, too big to keep in the browser. Use a link instead.');
+    const r = new FileReader(); r.onload = () => { st.wallpaper = r.result; persist(); openSettings(); }; r.readAsDataURL(f);
+  });
+  on('.css', 'oninput', e => { st.customCss = e.target.value; persist(); });
+  $$('[data-s]', sheet).forEach(row => {
+    const s = S.skills[row.dataset.s];
+    row.querySelector('.sname').oninput = e => { s.name = e.target.value.replace(/\s+/g, '-'); save(); };
+    row.querySelector('.stext').oninput = e => { s.text = e.target.value; save(); };
+    row.querySelector('.rm').onclick = () => { S.skills = S.skills.filter(x => x !== s); save(); openSettings(); };
+  });
+  on('.add-skill', 'onclick', () => { S.skills.push({ name: 'skill-' + (S.skills.length + 1), text: '' }); save(); openSettings(); });
+  const exportWs = withKeys => {
+    const data = structuredClone(S);
+    if (!withKeys) { for (const p of Object.values(data.providers)) delete p.key; for (const p of data.custom) delete p.key; }
+    download(`mosaic-workspace-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 2));
+  };
+  on('.exp', 'onclick', () => exportWs(false));
+  on('.exp-keys', 'onclick', () => { if (confirm('This file will contain your API keys in plain text. Keep it private. Continue?')) exportWs(true); });
+  on('.imp-btn', 'onclick', () => sheet.querySelector('.imp').click());
+  on('.imp', 'onchange', e => {
+    const f = e.target.files[0]; if (!f) return;
+    f.text().then(t => {
+      const d = JSON.parse(t);
+      if (d?.v !== 1 || !Array.isArray(d.canvases) || !d.canvases.length) throw new Error('Not a Mosaic workspace file.');
+      if (!confirm('Replace your current workspace with this file? (Your current keys are kept if the file has none.)')) return;
+      const keys = { providers: S.providers, custom: S.custom };
+      S = { ...defaults(), ...d, settings: { ...defaults().settings, ...d.settings } };
+      for (const [id, p] of Object.entries(keys.providers)) if (p.key && !S.providers[id]?.key) (S.providers[id] ||= {}).key = p.key;
+      save(); applyAppearance(); render(); closeModal(); toast('Workspace imported.');
+    }).catch(err => toast('Import failed: ' + err.message));
+  });
+  on('.reset', 'onclick', () => { if (confirm('Delete every canvas, chat, note, setting and key in this browser?')) { localStorage.removeItem(STORE); S = defaults(); save(); applyAppearance(); render(); closeModal(); } });
+}
+async function testProvider(cfg) {
+  if (!cfg.key && !cfg.noKey) return toast(`Add a key for ${cfg.label} first.`);
+  try { const ms = await listModels(cfg); toast(`✓ ${cfg.label} works: ${ms.length} models available.`); }
+  catch (e) { toast(`✗ ${cfg.label}: ${e.message.slice(0, 200)}`); }
+}
+
+// ---------- command palette ----------
+function openPalette() {
+  const actions = [
+    ['💬 New chat', () => addCard('chat')], ['📝 New note', () => addCard('note')],
+    ['🧩 New live card', () => addCard('html', { editing: true })], ['🌐 New web page', () => addCard('web')],
+    ['🗂 New canvas', newCanvasAct], ['⚙️ Settings', () => openSettings()], ['🎨 Appearance', () => openSettings('appearance')],
+    ['🔑 Providers & keys', () => openSettings('providers')], ['⤢ Fit everything', zoomFit],
+    ['↶ Restore last deleted', restoreLast], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
+    ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
+  ].map(([label, fn]) => ({ label, hint: 'action', fn }));
+  const items = [...S.canvases.flatMap(cv => cv.cards.map(c => ({
+    label: `${{ chat: '💬', note: '📝', html: '🧩', web: '🌐' }[c.type]} ${c.title}`, hint: cv.name,
+    text: c.type === 'chat' ? c.messages.map(m => m.shown ?? m.content ?? '').join(' ') : (c.text || c.code || c.url || ''),
+    fn: () => { S.active = cv.id; focusId = null; selected = c.id; const r = vp.getBoundingClientRect(); cv.view.z = 1; cv.view.x = r.width / 2 - c.x - c.w / 2; cv.view.y = r.height / 2 - c.y - c.h / 2; save(); render(); },
+  }))), ...S.canvases.map(cv => ({ label: `🗂 ${cv.name}`, hint: 'canvas', fn: () => { S.active = cv.id; focusId = null; save(); render(); } })), ...actions];
+  const sheet = openModal('<div class="palette"><input placeholder="Jump to a card, canvas or action… (searches chat text too)" aria-label="Search"><ul></ul></div>');
+  const inp = sheet.querySelector('input'), ul = sheet.querySelector('ul');
+  let shown = [], idx = 0;
+  const draw = () => {
+    const q = inp.value.toLowerCase();
+    shown = items.filter(i => (i.label + ' ' + (i.text || '')).toLowerCase().includes(q)).slice(0, 60);
+    idx = Math.min(idx, Math.max(0, shown.length - 1));
+    ul.innerHTML = shown.map((i, n) => `<li class="${n === idx ? 'on' : ''}" data-n="${n}">${esc(i.label)} <small>${esc(i.hint)}</small></li>`).join('');
+  };
+  const pick = n => { const i = shown[n]; if (i) { closeModal(); i.fn(); } };
+  inp.oninput = () => { idx = 0; draw(); };
+  inp.onkeydown = e => {
+    if (e.key === 'ArrowDown') { idx = Math.min(idx + 1, shown.length - 1); draw(); e.preventDefault(); }
+    if (e.key === 'ArrowUp') { idx = Math.max(idx - 1, 0); draw(); e.preventDefault(); }
+    if (e.key === 'Enter') pick(idx);
+  };
+  ul.onclick = e => { const li = e.target.closest('li'); if (li) pick(+li.dataset.n); };
+  draw(); inp.focus();
+}
+function newCanvasAct() { const n = prompt('Canvas name', `Canvas ${S.canvases.length + 1}`); if (!n) return; const c = newCanvas(n); S.canvases.push(c); S.active = c.id; focusId = null; save(); render(); }
+
+// ---------- global wiring ----------
+const ACTS = {
+  'new-chat': () => addCard('chat'), 'new-note': () => addCard('note'), 'new-html': () => addCard('html', { editing: true }),
+  'new-web': () => { const u = prompt('Web address', 'https://'); if (u) addCard('web', { url: /^https?:\/\//.test(u) ? u : 'https://' + u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }); },
+  'new-canvas': newCanvasAct, palette: openPalette, settings: () => openSettings(),
+  'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
+  'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
+  'zoom-fit': zoomFit,
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACTS[b.dataset.act]?.(); });
+document.addEventListener('keydown', e => {
+  const typing = e.target.closest('input, textarea, select, [contenteditable="true"]');
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  else if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (focusId) toggleFocus(focusId); closeMenu(); }
+  else if (mod && e.key === '\\') { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }
+  else if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (typing) return;
+  else if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); restoreLast(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) deleteCard(selected);
+  else if (e.key === 'f' && selected) toggleFocus(selected);
+  else if (e.key === 'n') addCard('chat');
+});
+
+applyAppearance();
+render();
+if (!Object.values(S.providers).some(p => p.key) && !S.custom.length && !S.canvases.some(c => c.cards.length)) setTimeout(() => openSettings('providers'), 300);

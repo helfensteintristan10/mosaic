@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mosaic: every AI on one canvas</title>
+<link rel="stylesheet" href="style.css">
+<style id="custom-css"></style>
+</head>
+<body>
+<div id="wallpaper"></div>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="logo">◆</span> Mosaic</div>
+    <button class="primary" data-act="new-chat">＋ New chat</button>
+    <div class="group-label">Add to canvas</div>
+    <button data-act="new-note">📝 Note</button>
+    <button data-act="new-html">🧩 Live card</button>
+    <button data-act="new-web">🌐 Web page</button>
+    <div class="group-label">Canvases</div>
+    <ul id="canvas-list"></ul>
+    <button data-act="new-canvas">＋ Canvas</button>
+    <div class="spacer"></div>
+    <button data-act="palette" title="Ctrl+K">🔎 Find… <kbd>Ctrl K</kbd></button>
+    <button data-act="settings">⚙️ Settings</button>
+  </aside>
+  <main id="viewport" tabindex="-1">
+    <div id="world">
+      <svg id="arrows" width="1" height="1"><defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs><g id="arrow-paths"></g><path id="arrow-temp" d=""/></svg>
+      <div id="cards"></div>
+    </div>
+    <div id="focus-layer"></div>
+    <div id="zoom-ctl"><button data-act="zoom-out">−</button><span id="zoom-label">100%</span><button data-act="zoom-in">＋</button><button data-act="zoom-fit" title="Fit all">⤢</button></div>
+    <div id="empty-hint">Right-click the canvas, or press <b>＋ New chat</b>.<br>Add your API keys in <b>Settings → Providers</b> first.</div>
+  </main>
+</div>
+<div id="menu" class="popup" hidden></div>
+<div id="modal" hidden><div class="sheet"></div></div>
+<div id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
