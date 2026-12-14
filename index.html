@@ -19,6 +19,7 @@
     <button data-act="new-web">🌐 Web page</button>
     <button data-act="from-plugins">🧰 From plugins</button>
     <button data-act="ask-all">📣 Ask all chats</button>
+    <button data-act="panel" title="Ctrl+J">💻 Code &amp; 🧊 Blender</button>
     <div class="group-label">Quick agents</div>
     <div id="quick-agents"></div>
     <div class="group-label">Agents</div>
@@ -39,6 +40,10 @@
     <div id="zoom-ctl"><button data-act="zoom-out">−</button><span id="zoom-label">100%</span><button data-act="zoom-in">＋</button><button data-act="zoom-fit" title="Fit all">⤢</button></div>
     <div id="empty-hint">Right-click the canvas, or press <b>＋ New chat</b>.<br>Add your API keys in <b>Settings → Providers</b> first.</div>
   </main>
+  <aside id="panel" hidden aria-label="Code and Blender">
+    <div class="ptabs" role="tablist"><button data-ptab="code" role="tab">💻 Code</button><button data-ptab="blender" role="tab">🧊 Blender</button><span class="spacer"></span><button data-act="panel" aria-label="Close panel" title="Ctrl+J">✕</button></div>
+    <div class="pbody"></div>
+  </aside>
 </div>
 <div id="menu" class="popup" hidden></div>
 <div id="modal" hidden><div class="sheet"></div></div>

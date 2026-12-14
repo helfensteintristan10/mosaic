@@ -4,6 +4,7 @@ import { startRecording, transcribe, applyDictionary, cleanupPrompt } from './vo
 import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
 import { parseWhen, speakable } from './extras.js';
 import { bridgeComputer, anthropicComputerTurn, openaiComputerTurn, COMPUTER_PROMPT } from './computer-loop.js';
+import { codeBlocks, blenderBlocks, BLENDER_PROMPT } from './workbench.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -32,6 +33,7 @@ function defaults() {
     settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
+      panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -149,6 +151,7 @@ function zoomFit() {
 
 // ---------- rendering ----------
 function render() {
+  renderPanel();
   renderCanvasList();
   renderQuickAgents();
   renderAgents();
@@ -252,6 +255,7 @@ function fillBody(el, c) {
         ${c.provider === 'local' ? `<label>Permissions</label><select class="perm">${[['default', 'Ask (refuse anything risky)'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan only (Claude)'], ['bypassPermissions', 'No guardrails']].map(([v, l]) => `<option value="${v}" ${v === (c.permissions || 'default') ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <label>Working folder</label><input class="cwd" placeholder="default: your home folder" value="${esc(c.cwd || '')}" title="Full path of the folder this agent works in, e.g. C:\\Projects\\site or /Users/you/site">` : ''}
         ${S.settings.computerUse ? `<label>Computer</label><label class="hint"><input type="checkbox" class="cu" ${c.computer ? 'checked' : ''}> 🖥 Can control this computer (Settings → Computer)</label>` : ''}
+        <label>Blender</label><label class="hint"><input type="checkbox" class="bl" ${c.blender ? 'checked' : ''}> 🧊 Can use Blender (🧊 panel on the right)</label>
         <label>Max tokens</label><input class="maxt" type="number" min="1" placeholder="8192" value="${esc(c.maxTokens ?? '')}">
         <label></label><div><button class="clear">🧹 Clear chat</button> <button class="dup">⧉ Duplicate</button> <button class="export">⬇ Export .md</button></div>
       </div>` : ''}
@@ -314,10 +318,10 @@ function renderMsgs(el, c) {
 const rafs = new Map();
 function refreshMsgs(c) {
   if (rafs.has(c.id)) return;
-  rafs.set(c.id, requestAnimationFrame(() => { rafs.delete(c.id); const el = cardDom(c.id); if (el) renderMsgs(el, c); }));
+  rafs.set(c.id, requestAnimationFrame(() => { rafs.delete(c.id); const el = cardDom(c.id); if (el) renderMsgs(el, c); renderPanel(); }));
 }
 const cardDom = id => document.querySelector(`.card[data-id="${id}"]`);
-function rerenderCard(c) { const el = cardDom(c.id); if (el) el.replaceWith(cardEl(c)); drawArrows(); }
+function rerenderCard(c) { const el = cardDom(c.id); if (el) el.replaceWith(cardEl(c)); drawArrows(); renderPanel(); }
 
 function bindCard(el, c) {
   const h = el.querySelector('header'), title = el.querySelector('.title');
@@ -397,6 +401,7 @@ function bindBody(el, c) {
   const perm = el.querySelector('.perm'); if (perm) perm.onchange = () => { c.permissions = perm.value; save(); };
   const cwd = el.querySelector('.cwd'); if (cwd) cwd.oninput = () => { c.cwd = cwd.value.trim(); save(); };
   const cu = el.querySelector('.cu'); if (cu) cu.onchange = () => { c.computer = cu.checked; save(); };
+  const bl = el.querySelector('.bl'); if (bl) bl.onchange = () => { c.blender = bl.checked; save(); };
   const maxt = el.querySelector('.maxt'); if (maxt) maxt.oninput = () => { c.maxTokens = maxt.value; save(); };
   const clr = el.querySelector('.clear'); if (clr) clr.onclick = () => { if (confirm('Clear this chat?')) { c.messages = []; save(); renderMsgs(el, c); } };
   const dup = el.querySelector('.dup'); if (dup) dup.onclick = () => addCard('chat', { ...structuredClone(c), id: undefined, title: c.title + ' (copy)', showOpts: false }, nextTo(c));
@@ -438,7 +443,7 @@ async function runTurn(c, hops, replyTo = null) {
   if (!cfg.key && !cfg.noKey) return fail(`No API key for ${cfg.label}. Add it in Settings → Providers.`);
   if (!c.model) return fail('Type a model name in the title bar (or press ⟳ to load the list).');
   const history = c.messages.filter(m => !m.error).map(m => ({ role: m.role, content: m.content }));
-  const reply = { role: 'assistant', content: '', pending: true, model: c.model };
+  const reply = { role: 'assistant', content: '', pending: true, model: c.model, at: Date.now() };
   c.messages.push(reply);
   const ctrl = new AbortController();
   running.set(c.id, ctrl);
@@ -465,7 +470,9 @@ async function runTurn(c, hops, replyTo = null) {
     }
   }
   const wanted = !reply.error && reply.content && parseSkillRequest(reply.content, autoSkills().map(k => k.name));
-  if (wanted) {
+  const blocks = !reply.error && c.blender ? blenderBlocks(reply.content) : [];
+  if (blocks.length) runBlender(c, blocks, hops);
+  else if (wanted) {
     if (hops >= S.settings.flowMaxHops) toast('Skill not loaded: too many steps in a row (limit in Settings → Flows & agents).');
     else deliver(c, `Skill "${wanted}" loaded. Its instructions:\n\n${autoSkills().find(k => k.name === wanted).text}\n\nNow carry on with the request.`, hops + 1);
   } else if (!reply.error && reply.content) { runFlow(c, reply.content, hops); runTeam(c, reply.content, hops); }
@@ -505,7 +512,7 @@ function teamPeers(c) {
 function systemFor(c) {
   const peers = teamPeers(c);
   const team = S.settings.agentsTalk ? teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') }))) : '';
-  return [c.system, team, skillsPrompt(autoSkills()), usesComputer(c) && COMPUTER_PROMPT].filter(Boolean).join('\n\n');
+  return [c.system, team, skillsPrompt(autoSkills()), usesComputer(c) && COMPUTER_PROMPT, c.blender && BLENDER_PROMPT].filter(Boolean).join('\n\n');
 }
 
 // ---------- skills & plugins ----------
@@ -1026,6 +1033,131 @@ async function testProvider(cfg) {
   catch (e) { toast(`✗ ${cfg.label}: ${e.message.slice(0, 200)}`); }
 }
 
+// ---------- right panel: what the agents are coding, and Blender ----------
+const blenderLog = []; // newest first; only in memory, the pictures are big
+let blender = { status: 'unknown', text: 'Not checked yet', image: '' };
+let panelRaf = 0;
+function showPanel(tab) { S.settings.panel = true; S.settings.panelTab = tab; save(); renderPanel(); if (tab === 'blender' && blender.status === 'unknown') blenderCheck(); }
+function renderPanel() {
+  if (panelRaf) return;
+  panelRaf = requestAnimationFrame(() => { panelRaf = 0; drawPanel(); });
+}
+function drawPanel() {
+  const p = $('#panel'), st = S.settings;
+  p.hidden = !st.panel;
+  if (!st.panel) return;
+  $$('[data-ptab]', p).forEach(b => b.setAttribute('aria-selected', b.dataset.ptab === st.panelTab));
+  const body = p.querySelector('.pbody'), top = body.scrollTop;
+  if (body.contains(document.activeElement) && document.activeElement.matches('textarea, input, select')) return; // don't wipe what you are typing
+  if (st.panelTab === 'blender') body.innerHTML = blenderHtml(); else body.innerHTML = codeHtml();
+  body.scrollTop = top;
+}
+let panelItems = [];
+function codeHtml() {
+  const chats = canvas().cards.filter(k => k.type === 'chat');
+  const agent = S.settings.panelAgent;
+  panelItems = chats.filter(c => !agent || c.id === agent).flatMap(c => c.messages.flatMap((m, i) => m.role === 'assistant' && m.content
+    ? codeBlocks(m.content).map(b => ({ c, b, at: m.at || i, live: m.pending && b.open })) : []));
+  panelItems.sort((x, y) => y.live - x.live || y.at - x.at);
+  panelItems = panelItems.slice(0, 80);
+  return `<div class="prow"><select class="p-agent" aria-label="Agent"><option value="">All agents on this canvas</option>${chats.map(c => `<option value="${c.id}" ${c.id === agent ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select></div>
+    ${panelItems.length ? panelItems.map((x, n) => `<div class="pcode"><div class="phead"><b>${esc(x.c.title)}</b><span>${esc(x.b.file || x.b.lang || 'text')}</span>${x.live ? '<span class="live">● writing</span>' : ''}
+      <button data-goto="${x.c.id}" title="Show the chat">↗</button><button data-copy="${n}">Copy</button></div><pre><code>${esc(x.b.code)}</code></pre></div>`).join('')
+    : '<p class="hint">Code the agents write shows up here, newest first, while they write it. Claude Code\'s file edits and commands (My subscriptions → claude) show up too.</p>'}`;
+}
+function blenderHtml() {
+  const mode = S.settings.blenderMode;
+  return `<div class="prow"><span class="bstat bstat-${blender.status}">● ${esc(blender.text)}</span></div>
+    <div class="prow"><button class="b-start">▶ Start Blender</button><button class="b-view">⟳ Refresh view</button><button class="b-install">⬇ Install Blender</button></div>
+    <div class="prow"><label>Before agents run code</label><select class="b-mode"><option value="ask" ${mode !== 'auto' ? 'selected' : ''}>Ask me</option><option value="auto" ${mode === 'auto' ? 'selected' : ''}>Don't ask</option></select></div>
+    ${blender.image ? `<img class="bview" src="${blender.image}" alt="Blender viewport">` : ''}
+    <details class="prun-own"><summary>Run Python in Blender yourself</summary><textarea class="b-code" rows="4" placeholder="bpy.ops.mesh.primitive_cube_add(size=2)"></textarea><button class="b-run">▶ Run</button></details>
+    <h4>What the agents did</h4>
+    ${blenderLog.length ? blenderLog.map(r => `<div class="pcode"><div class="phead"><b>${esc(r.agent)}</b><span>${new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+      <span class="${r.running ? 'live' : r.ok ? 'okay' : 'bad'}">${r.running ? '● running' : r.ok ? '✓ done' : '⚠ failed'}</span></div>
+      <pre><code>${esc(r.code)}</code></pre>${r.output ? `<pre class="out">${esc(r.output)}</pre>` : ''}${r.error ? `<pre class="out err">${esc(r.error)}</pre>` : ''}</div>`).join('')
+    : '<p class="hint">Tick <b>🧊 Can use Blender</b> in a chat (⚙ in its title bar), then ask it to build something, for example "make a low-poly tree". Each step it runs in Blender shows up here with a picture of the result.</p>'}`;
+}
+$('#panel').addEventListener('click', async e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.ptab) return showPanel(t.dataset.ptab);
+  if (t.dataset.copy) { await navigator.clipboard.writeText(panelItems[+t.dataset.copy].b.code).catch(() => {}); return toast('Copied.'); }
+  if (t.dataset.goto) { const [c, cv] = findCard(t.dataset.goto); if (c) jumpTo(c, cv); return; }
+  if (t.matches('.b-start')) return blenderStart();
+  if (t.matches('.b-view')) return blenderView();
+  if (t.matches('.b-install')) return blenderInstall();
+  if (t.matches('.b-run')) {
+    const code = $('#panel .b-code').value; if (!code.trim()) return;
+    document.activeElement.blur();
+    await blenderRun({ title: 'You', id: '' }, code); blenderView();
+  }
+});
+$('#panel').addEventListener('change', e => {
+  if (e.target.matches('.p-agent')) { S.settings.panelAgent = e.target.value; save(); e.target.blur(); drawPanel(); }
+  if (e.target.matches('.b-mode')) { S.settings.blenderMode = e.target.value; save(); e.target.blur(); }
+});
+async function blenderApi(path, body) {
+  const local = providerCfg('local');
+  if (!local?.key) throw new Error('Blender needs the Mosaic desktop app, or the bridge (Settings → Providers → My subscriptions).');
+  let r;
+  try { r = await fetch(`${local.base}/blender${path}`, { method: 'POST', headers: { authorization: `Bearer ${local.key}`, 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }); }
+  catch { throw new Error('Could not reach the bridge. Is the Mosaic desktop app (or bridge.mjs) running?'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
+  return j;
+}
+const setBlender = (status, text) => { blender.status = status; blender.text = text; renderPanel(); };
+async function blenderCheck() {
+  try { const j = await blenderApi('', { action: 'scene' }); setBlender('on', `Connected to Blender ${j.version || ''}`); }
+  catch (e) { setBlender('off', e.message); }
+}
+async function blenderStart() {
+  setBlender('busy', 'Starting Blender…');
+  try { const j = await blenderApi('/start'); setBlender('on', `Connected to Blender ${j.version || ''}`); blenderView(); return true; }
+  catch (e) { setBlender('off', e.message); return false; }
+}
+async function blenderInstall() {
+  if (!confirm('Install Blender (free, from blender.org) on this computer?\n\nWindows uses winget, a Mac uses Homebrew. Windows may ask you to allow it. This can take a few minutes.')) return;
+  setBlender('busy', 'Installing Blender… this can take a few minutes.');
+  try { await blenderApi('/install'); setBlender('off', 'Blender is installed. Press Start Blender.'); toast('Blender is installed.'); }
+  catch (e) { setBlender('off', e.message); }
+}
+async function blenderView() {
+  try { const j = await blenderApi('', { action: 'screenshot' }); if (j.image) { blender.image = 'data:image/png;base64,' + j.image; renderPanel(); } }
+  catch {}
+}
+async function blenderRun(c, code) {
+  const r = { agent: c.title, card: c.id, code, at: Date.now(), running: true };
+  blenderLog.unshift(r); blenderLog.length = Math.min(blenderLog.length, 50);
+  renderPanel();
+  try {
+    let j;
+    try { j = await blenderApi('', { action: 'exec', code }); }
+    catch (e) { if (!/not running/i.test(e.message) || !(await blenderStart())) throw e; j = await blenderApi('', { action: 'exec', code }); }
+    Object.assign(r, { ok: j.ok, output: j.output || '', error: j.error || '', scene: j.scene || '' });
+    if (j.ok) setBlender('on', blender.text.startsWith('Connected') ? blender.text : 'Connected to Blender');
+  } catch (e) { Object.assign(r, { ok: false, error: e.message }); }
+  r.running = false; renderPanel();
+  return r;
+}
+// The agent's blender blocks run in order; it gets back the output, errors and the scene, then carries on.
+async function runBlender(c, blocks, hops) {
+  if (!S.settings.panel || S.settings.panelTab !== 'blender') showPanel('blender');
+  const out = [];
+  for (const [n, b] of blocks.entries()) {
+    if (S.settings.blenderMode !== 'auto' && !confirm(`"${c.title}" wants to run this Python code in Blender:\n\n${b.code.slice(0, 1500)}${b.code.length > 1500 ? '\n…' : ''}\n\nRun it?`)) {
+      out.push(`Block ${n + 1}: the user did not allow it. Ask them what they want instead.`); break;
+    }
+    const r = await blenderRun(c, b.code);
+    out.push(`Block ${n + 1}: ${r.ok ? 'ran' : 'FAILED'}.${r.output ? `\nOutput:\n${r.output.slice(-3000)}` : ''}${r.error ? `\nError:\n${r.error.slice(-3000)}` : ''}`);
+    if (!r.ok) { if (blocks.length > n + 1) out.push(`Blocks ${n + 2}-${blocks.length} were not run.`); break; }
+  }
+  await blenderView();
+  const scene = blenderLog.find(r => r.card === c.id)?.scene;
+  if (hops >= S.settings.flowMaxHops) return toast(`Blender steps stopped after ${hops} in a row (limit in Settings → Flows & agents).`);
+  deliver(c, `Blender results:\n\n${out.join('\n\n')}${scene ? `\n\nScene now: ${scene}` : ''}\n\nIf the task is done, say so briefly without a blender block.`, hops + 1);
+}
+
 // ---------- command palette ----------
 function openPalette() {
   const actions = [
@@ -1037,6 +1169,7 @@ function openPalette() {
     ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['📣 Ask all chats', () => ACTS['ask-all']()], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...S.settings.quickAgents.map(q => [`＋ New ${q.label}`, () => openQuickAgent(q)]),
     ['🤖 Quick agents', () => openSettings('flows')],
+    ['💻 Code panel', () => showPanel('code')], ['🧊 Blender panel', () => showPanel('blender')], ['▶ Start Blender', () => { showPanel('blender'); blenderStart(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
   const items = [...S.canvases.flatMap(cv => cv.cards.map(c => ({
@@ -1076,6 +1209,7 @@ const ACTS = {
     const t = await ask(`Ask all ${chats.length} chats on this canvas the same thing`, '');
     if (t?.trim()) chats.forEach(c => deliver(c, t.trim(), 0));
   }, palette: openPalette, settings: () => openSettings(),
+  panel: () => { S.settings.panel = !S.settings.panel; save(); renderPanel(); },
   'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-fit': zoomFit,
@@ -1088,6 +1222,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (focusId) toggleFocus(focusId); closeMenu(); }
   else if (mod && e.key === '\\') { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }
   else if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); ACTS.panel(); }
   else if (mod && e.key.toLowerCase() === 'm') {
     e.preventDefault();
     const c = dictation?.card || findCard(e.target.closest('.card')?.dataset.id || selected)[0];

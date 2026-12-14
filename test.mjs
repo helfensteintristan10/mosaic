@@ -10,6 +10,8 @@ import { fitSize, parseKeys, fromOpenAI, describe, createComputer } from './comp
 import { anthropicComputerTurn, openaiComputerTurn, bridgeComputer } from './computer-loop.js';
 import { callTool, TOOL } from './computer-mcp.mjs';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
+import { codeBlocks, blenderBlocks, toolUseText } from './workbench.js';
+import { findBlender, installCommand, blenderCall } from './blender.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
 let r = parseSSE('data: {"a":1}\n\ndata: [DONE]\ndata: {"b"');
@@ -225,5 +227,36 @@ await assert.rejects(bc.act('screenshot', {}), /desktop app/);
 // GPT-6.3 Astra through the ChatGPT subscription (Codex)
 assert.deepEqual(parseModel('codex:gpt-6.3-astra'), { agent: 'codex', model: 'gpt-6.3-astra' });
 assert.deepEqual(AGENTS.codex.args('gpt-6.3-astra', ''), ['exec', '--skip-git-repo-check', '-m', 'gpt-6.3-astra', '-']);
+
+// Code panel: fenced blocks, file names, a block still being written
+assert.deepEqual(codeBlocks('x\n```js src/a.js\nlet a\n```\ny\n```py\nopen'), [
+  { lang: 'js', file: 'src/a.js', code: 'let a', open: false }, { lang: 'py', file: '', code: 'open', open: true }]);
+assert.deepEqual(codeBlocks('no code'), []);
+// Blender: only finished, non-empty blender blocks run
+assert.deepEqual(blenderBlocks('```blender\nimport bpy\n```\n```python\nx\n```\n```blender\n\n```\n```blender\nhalf').map(b => b.code), ['import bpy']);
+// Claude Code's edits become code in the reply
+assert.match(toolUseText({ name: 'Write', input: { file_path: '/p/app.py', content: 'print(1)' } }), /Wrote `\/p\/app.py`\n```python \/p\/app.py\nprint\(1\)\n```/);
+assert.match(toolUseText({ name: 'Edit', input: { file_path: 'a.js', old_string: 'a', new_string: 'b' } }), /```diff a.js\n- a\n\+ b\n```/);
+assert.match(toolUseText({ name: 'Bash', input: { command: 'npm test' } }), /```bash\nnpm test\n```/);
+assert.equal(toolUseText({ name: 'Read', input: { file_path: 'a' } }), '');
+assert.ok(!toolUseText({ name: 'Write', input: { file_path: 'a.md', content: 'x\n```\ny' } }).includes('x\n```\ny'), 'a fence inside a file does not end the block');
+assert.match(claudeLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }, { type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] } })).text, /^Done\.\n▶ Ran\n```bash\nls/);
+// Finding Blender: newest Windows version wins (4.10 > 4.2), env override, PATH, nothing
+{
+  const win = { ProgramFiles: 'C:\\PF' };
+  const files = new Set(['C:\\PF/Blender Foundation/Blender 4.2/blender.exe', 'C:\\PF/Blender Foundation/Blender 4.10/blender.exe'].map(p => p.replace(/\//g, '/')));
+  const got = findBlender('win32', win, p => [...files].some(f => f.replace(/\\/g, '/') === p.replace(/\\/g, '/')), () => ['Blender 4.2', 'Blender 4.10'], () => false);
+  assert.match(got, /Blender 4\.10/);
+  assert.equal(findBlender('linux', { MOSAIC_BLENDER: '/x/blender' }, p => p === '/x/blender', () => [], () => false), '/x/blender');
+  assert.equal(findBlender('linux', {}, () => false, () => [], () => true), 'blender');
+  assert.equal(findBlender('darwin', {}, () => false, () => [], () => false), null);
+}
+assert.equal(installCommand('win32')[0], 'winget');
+assert.ok(installCommand('win32')[1].includes('BlenderFoundation.Blender'));
+assert.deepEqual(installCommand('darwin', () => true), ['brew', ['install', '--cask', 'blender']]);
+assert.equal(installCommand('darwin', () => false), null);
+assert.equal(installCommand('linux'), null);
+await assert.rejects(blenderCall({ action: 'scene' }, async () => { throw new Error('ECONNREFUSED'); }), /not running/);
+await assert.rejects(blenderCall({ action: 'scene' }, async () => ({ status: 403 })), /port/);
 
 console.log('all tests passed');

@@ -1,7 +1,7 @@
 {
   "name": "mosaic",
   "productName": "Mosaic",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Every AI on one canvas: chats, live cards, notes and flows, with your own API keys or your Claude, ChatGPT and Google subscriptions.",
   "author": "Tristan",
   "license": "MIT",
@@ -24,7 +24,8 @@
     "appId": "app.mosaic.desktop",
     "productName": "Mosaic",
     "asarUnpack": [
-      "computer-mcp.mjs"
+      "computer-mcp.mjs",
+      "blender/**"
     ],
     "files": [
       "index.html",
@@ -37,9 +38,12 @@
       "extras.js",
       "computer.mjs",
       "computer-loop.js",
+      "workbench.js",
       "computer-mcp.mjs",
       "style.css",
       "bridge.mjs",
+      "blender.mjs",
+      "blender/**",
       "electron/**",
       "package.json"
     ],

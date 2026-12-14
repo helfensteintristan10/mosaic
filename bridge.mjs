@@ -14,13 +14,15 @@ import { statSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { toolUseText } from './workbench.js';
+import { blenderCall, startBlender, installBlender } from './blender.mjs';
 
 let PORT = Number(process.env.MOSAIC_PORT) || 4317;
 let TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
 let WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
 let STATIC = null; // the desktop app also serves Mosaic's own files from here
 let COMPUTER = null; // the desktop app's computer control ({ act, end }); the plain bridge has none
-const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js' };
+const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js', '/workbench.js': 'workbench.js' };
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css' };
 
 // Model name in Mosaic: "claude", "claude:opus", "codex", "codex:gpt-5", "gemini", "gemini:gemini-2.5-pro".
@@ -67,7 +69,7 @@ export function parseModel(name) {
 // Turn one stdout line from `claude --output-format stream-json` into text (or an error).
 export function claudeLine(line) {
   let o; try { o = JSON.parse(line); } catch { return {}; }
-  if (o.type === 'assistant') return { text: (o.message?.content || []).filter(b => b.type === 'text').map(b => b.text).join('') };
+  if (o.type === 'assistant') return { text: (o.message?.content || []).map(b => b.type === 'text' ? b.text : b.type === 'tool_use' ? toolUseText(b) : '').join('') };
   if (o.type === 'result' && o.is_error) return { error: o.result || o.subtype || 'Claude Code failed' };
   return {};
 }
@@ -98,6 +100,7 @@ function handle(req, res) {
     return res.end(JSON.stringify({ data: Object.keys(AGENTS).map(id => ({ id })) }));
   }
   if (req.method === 'POST' && path === '/v1/computer') return computerRoute(req, res, fail);
+  if (req.method === 'POST' && path.startsWith('/v1/blender')) return blenderRoute(req, res, fail, path);
   if (req.method !== 'POST' || path !== '/v1/chat/completions') return fail(404, 'Not found');
 
   let body = '';
@@ -171,6 +174,23 @@ function computerRoute(req, res, fail) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(out));
     } catch (e) { fail(400, e.message); }
+  });
+}
+
+// Blender: /v1/blender passes {action, code} to the add-on; /start opens Blender, /install installs it.
+function blenderRoute(req, res, fail, path) {
+  let body = '';
+  req.on('data', d => { body += d; if (body.length > 5e6) req.destroy(); });
+  req.on('end', async () => {
+    try {
+      const out = path === '/v1/blender/start' ? await startBlender()
+        : path === '/v1/blender/install' ? await installBlender()
+        : path === '/v1/blender' ? await blenderCall(JSON.parse(body || '{}'))
+        : null;
+      if (!out) return fail(404, 'Not found');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out));
+    } catch (e) { fail(503, e.message); }
   });
 }
 
