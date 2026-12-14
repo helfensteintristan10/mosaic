@@ -1,7 +1,7 @@
 {
   "name": "mosaic",
   "productName": "Mosaic",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Every AI on one canvas: chats, live cards, notes and flows, with your own API keys or your Claude, ChatGPT and Google subscriptions.",
   "author": "Tristan",
   "license": "MIT",
@@ -23,6 +23,9 @@
   "build": {
     "appId": "app.mosaic.desktop",
     "productName": "Mosaic",
+    "asarUnpack": [
+      "computer-mcp.mjs"
+    ],
     "files": [
       "index.html",
       "app.js",
@@ -32,6 +35,9 @@
       "team.js",
       "plugins.js",
       "extras.js",
+      "computer.mjs",
+      "computer-loop.js",
+      "computer-mcp.mjs",
       "style.css",
       "bridge.mjs",
       "electron/**",
@@ -75,5 +81,10 @@
       "category": "Development",
       "maintainer": "Mosaic"
     }
+  },
+  "dependencies": {
+    "@nut-tree-fork/libnut-darwin": "2.7.5",
+    "@nut-tree-fork/libnut-linux": "2.7.5",
+    "@nut-tree-fork/libnut-win32": "2.7.5"
   }
 }

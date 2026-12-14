@@ -3,6 +3,7 @@ import { md, esc } from './markdown.js';
 import { startRecording, transcribe, applyDictionary, cleanupPrompt } from './voice.js';
 import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
 import { parseWhen, speakable } from './extras.js';
+import { bridgeComputer, anthropicComputerTurn, openaiComputerTurn, COMPUTER_PROMPT } from './computer-loop.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -29,7 +30,8 @@ function defaults() {
   return {
     v: 1,
     settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
-      agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false },
+      agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
+      computerUse: false, computerMode: 'ask', computerMaxSteps: 40 },
     providers: {},  // id -> { key, base } overrides for built-ins
     custom: [],     // [{ id, label, kind, base, key }]
     skills: [
@@ -228,6 +230,7 @@ function fillBody(el, c) {
         <label>Temperature</label><input class="temp" type="number" step="0.1" min="0" max="2" placeholder="model default" value="${esc(c.temperature ?? '')}">
         ${c.provider === 'local' ? `<label>Permissions</label><select class="perm">${[['default', 'Ask (refuse anything risky)'], ['acceptEdits', 'Auto-accept edits'], ['plan', 'Plan only (Claude)'], ['bypassPermissions', 'No guardrails']].map(([v, l]) => `<option value="${v}" ${v === (c.permissions || 'default') ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <label>Working folder</label><input class="cwd" placeholder="default: your home folder" value="${esc(c.cwd || '')}" title="Full path of the folder this agent works in, e.g. C:\\Projects\\site or /Users/you/site">` : ''}
+        ${S.settings.computerUse ? `<label>Computer</label><label class="hint"><input type="checkbox" class="cu" ${c.computer ? 'checked' : ''}> 🖥 Can control this computer (Settings → Computer)</label>` : ''}
         <label>Max tokens</label><input class="maxt" type="number" min="1" placeholder="8192" value="${esc(c.maxTokens ?? '')}">
         <label></label><div><button class="clear">🧹 Clear chat</button> <button class="dup">⧉ Duplicate</button> <button class="export">⬇ Export .md</button></div>
       </div>` : ''}
@@ -372,6 +375,7 @@ function bindBody(el, c) {
   const temp = el.querySelector('.temp'); if (temp) temp.oninput = () => { c.temperature = temp.value; save(); };
   const perm = el.querySelector('.perm'); if (perm) perm.onchange = () => { c.permissions = perm.value; save(); };
   const cwd = el.querySelector('.cwd'); if (cwd) cwd.oninput = () => { c.cwd = cwd.value.trim(); save(); };
+  const cu = el.querySelector('.cu'); if (cu) cu.onchange = () => { c.computer = cu.checked; save(); };
   const maxt = el.querySelector('.maxt'); if (maxt) maxt.oninput = () => { c.maxTokens = maxt.value; save(); };
   const clr = el.querySelector('.clear'); if (clr) clr.onclick = () => { if (confirm('Clear this chat?')) { c.messages = []; save(); renderMsgs(el, c); } };
   const dup = el.querySelector('.dup'); if (dup) dup.onclick = () => addCard('chat', { ...structuredClone(c), id: undefined, title: c.title + ' (copy)', showOpts: false }, nextTo(c));
@@ -419,8 +423,10 @@ async function runTurn(c, hops, replyTo = null) {
   running.set(c.id, ctrl);
   rerenderCard(c); renderAgents();
   try {
-    await streamChat(cfg, { model: c.model, messages: history, system: systemFor(c), temperature: c.temperature, maxTokens: c.maxTokens,
-      extra: c.provider === 'local' ? { permission_mode: c.permissions || undefined, cwd: c.cwd || undefined } : undefined }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
+    if (usesComputer(c) && c.provider !== 'local') await computerTurn(c, cfg, history, reply, ctrl.signal);
+    else await streamChat(cfg, { model: c.model, messages: history, system: systemFor(c), temperature: c.temperature, maxTokens: c.maxTokens,
+      extra: c.provider === 'local' ? { permission_mode: c.permissions || undefined, cwd: c.cwd || undefined, ...(usesComputer(c) ? { computer: true, computer_mode: S.settings.computerMode } : {}) } : undefined },
+      t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') { reply.error = e.message; delete reply.content; }
   } finally {
@@ -449,6 +455,20 @@ async function runTurn(c, hops, replyTo = null) {
   if (next) sendChat(c, next.text, next.hops, next.replyTo);
 }
 
+// Computer control (desktop app): the chat's AI sees the screen and uses the mouse and keyboard.
+const usesComputer = c => S.settings.computerUse && c.computer;
+async function computerTurn(c, cfg, history, reply, signal) {
+  const local = providerCfg('local');
+  const computer = bridgeComputer(local.base, local.key, S.settings.computerMode);
+  const log = (t, action) => { reply.content += (reply.content ? '\n\n' : '') + (action ? `*${t}*` : t); refreshMsgs(c); };
+  const o = { base: cfg.base, key: cfg.key, model: c.model, messages: history, system: systemFor(c), maxTokens: c.maxTokens, maxSteps: S.settings.computerMaxSteps, computer, log, signal };
+  try {
+    if (cfg.kind === 'anthropic') await anthropicComputerTurn(o);
+    else if (cfg.id === 'openai') await openaiComputerTurn(o);
+    else throw new Error('Computer control works with Claude (Anthropic key, or My subscriptions → claude) and GPT (OpenAI key).');
+  } finally { computer.end(); }
+}
+
 // A message for a chat that is still answering waits its turn instead of being lost.
 const inbox = new Map();
 function deliver(t, text, hops, replyTo = null) {
@@ -464,7 +484,7 @@ function teamPeers(c) {
 function systemFor(c) {
   const peers = teamPeers(c);
   const team = S.settings.agentsTalk ? teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') }))) : '';
-  return [c.system, team, skillsPrompt(autoSkills())].filter(Boolean).join('\n\n');
+  return [c.system, team, skillsPrompt(autoSkills()), usesComputer(c) && COMPUTER_PROMPT].filter(Boolean).join('\n\n');
 }
 
 // ---------- skills & plugins ----------
@@ -762,7 +782,7 @@ let settingsTab = 'providers';
 function openSettings(tab) {
   if (tab) settingsTab = tab;
   const st = S.settings;
-  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['plugins', '🧰 Plugins'], ['voice', '🎙 Voice'], ['flows', '🤝 Flows & agents'], ['data', '💾 Data']];
+  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['plugins', '🧰 Plugins'], ['voice', '🎙 Voice'], ['flows', '🤝 Flows & agents'], ['computer', '🖥 Computer'], ['data', '💾 Data']];
   let body = '';
   if (settingsTab === 'providers') {
     body = `<p class="hint">Keys stay in this browser (localStorage) and go only to the provider you call. One OpenRouter key alone unlocks hundreds of models (GPT, Claude, Gemini, Grok, Llama, DeepSeek…).</p>
@@ -838,6 +858,14 @@ function openSettings(tab) {
       <div class="row"><label>Max hand-offs / agent messages in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
       <div class="row"><label>Enter sends (Shift+Enter = new line)</label><input type="checkbox" class="chk" data-k="sendOnEnter" ${st.sendOnEnter ? 'checked' : ''}></div>
       <div class="row"><label>Ask before deleting cards</label><input type="checkbox" class="chk" data-k="confirmDelete" ${st.confirmDelete ? 'checked' : ''}></div>`;
+  } else if (settingsTab === 'computer') {
+    body = `<h3>Let AI control this computer</h3>
+      <p class="hint">Desktop app only. A chat with <b>🖥 Can control this computer</b> ticked (⚙ in its title bar) can look at your screen, move the mouse, click and type, like a person sitting at your computer. Works with Claude (an Anthropic key, or My subscriptions → <code>claude</code>) and GPT (an OpenAI key). While it works, Mosaic minimizes itself and a bar at the top of the screen shows each step, with <b>Stop</b> (or Ctrl+Shift+X, ⌘⇧X on a Mac).</p>
+      <p class="hint" style="color:#f5a524">The AI acts as you: it can open, change or delete files, send messages and buy things, and text on websites can trick it. Close anything private first, stay at the computer, and keep "Ask me" on for email, banking and shopping.</p>
+      <div class="row"><label>Allow computer control</label><input type="checkbox" class="chk" data-k="computerUse" ${st.computerUse ? 'checked' : ''}></div>
+      <div class="row"><label>Before each click or key</label><select class="cumode"><option value="ask" ${st.computerMode !== 'auto' ? 'selected' : ''}>Ask me (Allow · Allow all · Stop)</option><option value="auto" ${st.computerMode === 'auto' ? 'selected' : ''}>Don't ask</option></select></div>
+      <div class="row"><label>Max steps per message</label><input type="number" min="1" max="500" class="num" data-k="computerMaxSteps" value="${st.computerMaxSteps}"></div>
+      <p class="hint">Mac: allow Mosaic in System Settings → Privacy &amp; Security → <b>Screen Recording</b> and <b>Accessibility</b>. Linux: needs an X11 session (not Wayland). Only the main screen is used.</p>`;
   } else if (settingsTab === 'data') {
     body = `<p class="hint">Everything lives in this browser. Back it up or move it to another computer as one file.</p>
       <p><button class="exp">⬇ Export workspace (without keys)</button> <button class="exp-keys">⬇ Export with keys</button></p>
@@ -871,6 +899,7 @@ function openSettings(tab) {
   on('.accent', 'oninput', e => { st.accent = e.target.value; persist(); });
   on('.accent-reset', 'onclick', () => { st.accent = ''; persist(); openSettings(); });
   on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
+  on('.cumode', 'onchange', e => { st.computerMode = e.target.value; save(); });
   $$('.num', sheet).forEach(i => i.oninput = () => { st[i.dataset.k] = Number(i.value); const v = sheet.querySelector('.v-' + i.dataset.k); if (v) v.textContent = i.value + (/opacity/i.test(i.dataset.k) ? '' : 'px'); persist(); });
   $$('.chk', sheet).forEach(i => i.onchange = () => { st[i.dataset.k] = i.checked; persist(); });
   on('.wallpaper', 'onchange', e => { st.wallpaper = e.target.value.trim(); persist(); });

@@ -10,15 +10,18 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { statSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 let PORT = Number(process.env.MOSAIC_PORT) || 4317;
 let TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
 let WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
 let STATIC = null; // the desktop app also serves Mosaic's own files from here
-const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js' };
-const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
+let COMPUTER = null; // the desktop app's computer control ({ act, end }); the plain bridge has none
+const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js' };
+const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css' };
 
 // Model name in Mosaic: "claude", "claude:opus", "codex", "codex:gpt-5", "gemini", "gemini:gemini-2.5-pro".
 // The prompt goes in on stdin, so long chats never hit command-line length limits.
@@ -94,20 +97,22 @@ function handle(req, res) {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ data: Object.keys(AGENTS).map(id => ({ id })) }));
   }
+  if (req.method === 'POST' && path === '/v1/computer') return computerRoute(req, res, fail);
   if (req.method !== 'POST' || path !== '/v1/chat/completions') return fail(404, 'Not found');
 
   let body = '';
   req.on('data', d => { body += d; if (body.length > 20e6) req.destroy(); });
   req.on('end', () => {
-    let agent, model, prompt, perm, cwd;
+    let agent, model, prompt, perm, cwd, cu = null;
     try {
       const j = JSON.parse(body);
       ({ agent, model } = parseModel(j.model));
       ({ perm, cwd } = parseOptions(j));
       prompt = toPrompt(j.messages || []);
+      if (j.computer) cu = computerMcp(agent, j.computer_mode, req.headers.host);
     } catch (e) { return fail(400, e.message); }
     const a = AGENTS[agent];
-    const child = spawn(a.cmd, a.args(model, perm), { cwd, shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(a.cmd, [...a.args(model, perm), ...(cu ? cu.args : [])], { cwd, shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     let started = false, stderr = '', buf = '', sent = false;
     const start = () => { if (!started) { started = true; res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }); } };
     const send = o => { start(); res.write(`data: ${JSON.stringify(o)}\n\n`); };
@@ -126,6 +131,7 @@ function handle(req, res) {
     });
     child.stderr.on('data', d => { stderr = (stderr + d).slice(-4000); });
     child.on('close', code => {
+      if (cu) cu.done();
       if (res.writableEnded) return;
       if (code && !sent) {
         const msg = `${a.cmd} exited with code ${code}. ${stderr.trim() || 'Is it signed in? Run it once in a terminal.'}`;
@@ -138,7 +144,38 @@ function handle(req, res) {
   });
 }
 
-export function startBridge({ port, token, workdir, staticDir } = {}) {
+// Chats that may control the computer: Claude Code gets Mosaic's MCP server (computer-mcp.mjs) for this one run.
+// The config (it holds the bridge key) goes in a private temp file, not on the command line where other users could see it.
+const MCP_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'computer-mcp.mjs').replace('app.asar', 'app.asar.unpacked');
+export function computerMcp(agent, mode, host) {
+  if (!COMPUTER) throw new Error('Computer control needs the Mosaic desktop app.');
+  if (agent !== 'claude') throw new Error('With subscriptions, only Claude Code ("claude") can control the computer. For GPT, use an OpenAI API key.');
+  const dir = mkdtempSync(join(tmpdir(), 'mosaic-'));
+  const file = join(dir, 'mcp.json');
+  const env = { ELECTRON_RUN_AS_NODE: '1', MOSAIC_CU_URL: `http://${host}/v1/computer`, MOSAIC_CU_TOKEN: TOKEN, MOSAIC_CU_MODE: mode === 'auto' ? 'auto' : 'ask' };
+  writeFileSync(file, JSON.stringify({ mcpServers: { 'mosaic-computer': { command: process.execPath, args: [MCP_SCRIPT], env } } }), { mode: 0o600 });
+  return {
+    args: ['--mcp-config', file, '--allowedTools', 'mcp__mosaic-computer__computer'],
+    done() { rmSync(dir, { recursive: true, force: true }); COMPUTER.end(); },
+  };
+}
+
+function computerRoute(req, res, fail) {
+  if (!COMPUTER) return fail(404, 'Computer control needs the Mosaic desktop app.');
+  let body = '';
+  req.on('data', d => { body += d; if (body.length > 1e6) req.destroy(); });
+  req.on('end', async () => {
+    try {
+      const { name, input, mode } = JSON.parse(body);
+      const out = name === 'end' ? (COMPUTER.end(), { text: 'OK' }) : await COMPUTER.act(name, input || {}, mode);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out));
+    } catch (e) { fail(400, e.message); }
+  });
+}
+
+export function startBridge({ port, token, workdir, staticDir, computer } = {}) {
+  if (computer) COMPUTER = computer;
   if (port) PORT = port;
   if (token) TOKEN = token;
   if (workdir) WORKDIR = workdir;

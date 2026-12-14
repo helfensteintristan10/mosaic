@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startBridge } from '../bridge.mjs';
+import { createControl } from './control.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 43170; // fixed: the page's saved data is tied to its address, so it must not change between runs
@@ -54,7 +55,8 @@ else {
     fixPath();
     const key = bridgeKey();
     try {
-      await startBridge({ port: PORT, token: key, workdir: process.env.MOSAIC_WORKDIR || homedir(), staticDir: ROOT });
+      const computer = createControl(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith(ORIGIN)));
+      await startBridge({ port: PORT, token: key, workdir: process.env.MOSAIC_WORKDIR || homedir(), staticDir: ROOT, computer });
     } catch (e) {
       dialog.showErrorBox('Mosaic could not start', `Port ${PORT} is in use by another program.\n\n${e.message}`);
       return app.quit();

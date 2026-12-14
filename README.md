@@ -66,6 +66,7 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Send later** | ⏰ next to Send: `30m`, `2h`, `1h 30m` or a time like `14:30`. The list under the box lets you cancel. Mosaic has to be open for it to send. |
 | **Notifications** | A desktop notification when a chat finishes while Mosaic is in the background. Settings → Flows & agents. |
 | **Read aloud** | 🔊 under any answer reads it out (code is skipped). Turn on *read every answer aloud* in Settings → Voice. |
+| **Computer control** (desktop app) | A chat can see your screen and use the mouse and keyboard, like a person at your computer. Turn it on in **Settings → 🖥 Computer**, then tick **🖥 Can control this computer** in a chat's ⚙. Works with Claude through an Anthropic key (Anthropic's computer use toolset) or your Claude subscription (My subscriptions → `claude`, through a small MCP server Mosaic gives Claude Code), and with GPT through an OpenAI key (OpenAI's computer tool). While it works, Mosaic minimizes itself and a bar at the top of the screen shows each step and asks **Allow / Allow all / Stop** before every click or key press (you can turn the asking off). Ctrl+Shift+X (⌘⇧X) stops it at once. |
 | **@ mentions** | `@Note 1` adds that card's contents (note, chat transcript, HTML, link) to your message. |
 | **Focus** | ⤢ on a card, or press F, fills the screen with it. Esc goes back. |
 | **Find** | Ctrl+K searches every card, every chat's text, canvases and actions. |
@@ -98,6 +99,8 @@ Plugins are data, not code. They can't run scripts in Mosaic or read your keys. 
 - **Keys live in `localStorage`.** Anyone who can run code in this page or use your browser profile can read them. Don't host it on a domain you share with untrusted scripts. Pin only HTML you trust: live cards run in a sandbox with no access to the app or your keys, but they can still make network requests.
 - **CORS:** OpenAI, Anthropic, Google and OpenRouter accept calls from the browser. If another provider refuses ("Could not reach…"), use it through OpenRouter or a custom proxy. For Ollama, start it with `OLLAMA_ORIGINS=*`.
 - **Agents through the bridge** can't stop and ask you. With Permissions set to "Ask", a step that needs your OK is turned down. "Auto-accept edits" lets them change files in the working folder, and "No guardrails" lets them do anything, so only use that in a folder you can afford to lose. Each turn sends the whole chat again, and replies from Claude arrive a message at a time, not word by word.
+
+- **Computer control** acts as you, on your real computer: it can open, change or delete files, send messages and buy things, and text on a website can trick it (prompt injection). Close private things first, stay at the computer, and keep "Ask me" on for email, banking and shopping. It uses the main screen only. On a Mac, allow Mosaic under System Settings → Privacy & Security → **Screen Recording** and **Accessibility**. On Linux it needs an X11 session (on Wayland, clicks may not work). Codex and Gemini CLI subscriptions can't use it yet, and Gemini through a Google key neither. Every step sends a screenshot, so long tasks use many tokens (about 1,500 per screenshot).
 
 ## Possible next steps
 

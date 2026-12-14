@@ -6,6 +6,9 @@ import { applyDictionary, cleanupPrompt, transcribeRequest } from './voice.js';
 import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
 import { parseWhen, speakable } from './extras.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, safeCss, skillsPrompt, parseSkillRequest } from './plugins.js';
+import { fitSize, parseKeys, fromOpenAI, describe, createComputer } from './computer.mjs';
+import { anthropicComputerTurn, openaiComputerTurn, bridgeComputer } from './computer-loop.js';
+import { callTool, TOOL } from './computer-mcp.mjs';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
@@ -133,5 +136,90 @@ assert.equal(parseWhen('25:00', base), null); assert.equal(parseWhen('soon', bas
 
 // read aloud
 assert.equal(speakable('# Hi\n**Bold** and `x` see [docs](https://a.b)\n```js\ncode()\n```\n- item'), 'Hi Bold and x see docs (code) item');
+
+// computer control: screenshot size, keys, OpenAI translation
+assert.deepEqual(fitSize(1280, 720), { width: 1280, height: 720 });
+assert.deepEqual(fitSize(2560, 1440), { width: 1430, height: 804 });
+assert.deepEqual(parseKeys('ctrl+s', 'linux'), { key: 's', mods: ['control'] });
+assert.deepEqual(parseKeys('Return', 'linux'), { key: 'enter', mods: [] });
+assert.deepEqual(parseKeys('super+Page_Down', 'darwin'), { key: 'pagedown', mods: ['cmd'] });
+assert.deepEqual(parseKeys('super', 'win32'), { key: 'win', mods: [] });
+assert.deepEqual(parseKeys('A', 'linux'), { key: 'a', mods: ['shift'] });
+assert.throws(() => parseKeys('ctrl+Bogus'), /Unknown key/);
+assert.deepEqual(fromOpenAI({ type: 'click', button: 'right', x: 5, y: 6 }), ['right_click', { coordinate: [5, 6] }]);
+assert.deepEqual(fromOpenAI({ type: 'keypress', keys: ['CTRL', 'S'] }), ['key', { text: 'CTRL+S' }]);
+assert.deepEqual(fromOpenAI({ type: 'scroll', x: 1, y: 2, scroll_x: 0, scroll_y: -300 }), ['scroll', { coordinate: [1, 2], scroll_direction: 'up', scroll_amount: 3 }]);
+assert.deepEqual(fromOpenAI({ type: 'drag', path: [{ x: 1, y: 2 }, { x: 3, y: 4 }, { x: 5, y: 6 }] }), ['left_click_drag', { start_coordinate: [1, 2], coordinate: [5, 6] }]);
+assert.equal(describe('type', { text: 'hi' }), 'Type “hi”');
+
+// the executor: scales coordinates from screenshot to screen, asks first, Stop sticks until reset
+const calls = [], asked = [];
+let answerWith = 'allow';
+const fake = createComputer({
+  size: () => ({ width: 2560, height: 1440 }),
+  capture: async (w, h, crop) => ({ data: 'IMG', width: w, height: h, crop }),
+  nut: new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]); return k === 'getMousePos' ? { x: 1280, y: 720 } : undefined; } }),
+  approve: async text => { asked.push(text); return answerWith; },
+});
+assert.deepEqual((await fake.act('screenshot')).image, { data: 'IMG', width: 1430, height: 804, crop: undefined });
+await fake.act('left_click', { coordinate: [715, 402], text: 'shift' });
+assert.deepEqual(calls.splice(0), [['moveMouse', 1280, 720], ['keyToggle', 'shift', 'down'], ['mouseClick', 'left', false], ['keyToggle', 'shift', 'up']]);
+assert.deepEqual(asked.splice(0), ['Click at 715, 402 holding shift']);
+assert.equal((await fake.act('cursor_position')).text, 'X=715, Y=402');
+await assert.rejects(fake.act('left_click', { coordinate: [5000, 1] }), /outside/);
+const z = await fake.act('zoom', { region: [0, 0, 715, 402] });
+assert.deepEqual([z.image.width, z.image.height, z.image.crop.width], [1430, 804, 0.5]);
+answerWith = 'all';
+await fake.act('type', { text: 'hello' });
+await fake.act('key', { text: 'ctrl+a' });
+assert.equal(asked.length, 1); // "Allow all" stops the asking
+fake.reset(); answerWith = 'stop'; calls.length = 0;
+await assert.rejects(fake.act('type', { text: 'x' }), /Stopped by the user/);
+await assert.rejects(fake.act('screenshot'), /Stopped by the user/);
+assert.equal(calls.length, 0);
+fake.reset();
+await fake.act('scroll', { scroll_direction: 'down', scroll_amount: 2 }, 'auto');
+assert.deepEqual(calls.pop(), ['scrollMouse', 0, -2]);
+
+// Claude loop: batch runs in order, stops at the first failure, every call answered with toolset_name
+const reqs = [];
+const replies = [
+  { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 't1', name: 'screenshot', toolset_name: 'computer', input: {} },
+    { type: 'tool_use', id: 't2', name: 'left_click', toolset_name: 'computer', input: { coordinate: [1, 1] } }, { type: 'tool_use', id: 't3', name: 'type', toolset_name: 'computer', input: { text: 'x' } }] },
+  { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] },
+];
+const fetchA = async (url, init) => { reqs.push([url, JSON.parse(init.body), init.headers]); return { ok: true, json: async () => replies.shift() }; };
+const logs = [];
+await anthropicComputerTurn({ base: 'https://api', key: 'k', model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'go' }], computer: {
+  act: async (n) => { if (n === 'left_click') throw new Error('missed'); return { image: { data: 'B64' } }; } }, log: t => logs.push(t), fetchFn: fetchA });
+assert.deepEqual(reqs[0][1].tools, [{ type: 'computer_toolset_20260801' }]);
+assert.equal(reqs[0][1].fallbacks, 'default');
+assert.equal(reqs[0][2]['anthropic-beta'], 'server-side-fallback-2026-07-01');
+const res = reqs[1][1].messages[2].content;
+assert.deepEqual(res.map(r => [r.tool_use_id, r.toolset_name, !!r.is_error]), [['t1', 'computer', false], ['t2', 'computer', true], ['t3', 'computer', true]]);
+assert.equal(res[0].content[0].source.data, 'B64');
+assert.match(res[2].content, /Not executed/);
+assert.deepEqual(logs, ['Looking.', '🖱 Click at 1, 1', 'Done.']);
+
+// GPT loop: runs the actions, sends a screenshot back with previous_response_id
+const oreqs = [], oreplies = [
+  { id: 'r1', output: [{ type: 'computer_call', call_id: 'c1', actions: [{ type: 'click', button: 'left', x: 3, y: 4 }, { type: 'type', text: 'hi' }] }] },
+  { id: 'r2', output: [{ type: 'message', content: [{ type: 'output_text', text: 'All set.' }] }] },
+];
+const did = [];
+await openaiComputerTurn({ base: 'https://o', key: 'k', model: 'm', messages: [{ role: 'user', content: 'go' }], computer: { act: async (n, i) => { did.push(n); return n === 'screenshot' ? { image: { data: 'S' } } : { text: 'OK' }; } },
+  log: () => {}, fetchFn: async (u, init) => { oreqs.push(JSON.parse(init.body)); return { ok: true, json: async () => oreplies.shift() }; } });
+assert.deepEqual(did, ['left_click', 'type', 'screenshot']);
+assert.equal(oreqs[1].previous_response_id, 'r1');
+assert.equal(oreqs[1].input[0].output.image_url, 'data:image/jpeg;base64,S');
+assert.deepEqual(oreqs[0].tools, [{ type: 'computer' }]);
+
+// MCP server: forwards to the app and returns the image the MCP way
+assert.equal(TOOL.inputSchema.properties.action.enum.length, 17);
+const mcpOut = await callTool({ action: 'screenshot' }, { MOSAIC_CU_URL: 'http://x/v1/computer', MOSAIC_CU_TOKEN: 't', MOSAIC_CU_MODE: 'auto' },
+  async (u, init) => { assert.deepEqual(JSON.parse(init.body), { name: 'screenshot', input: {}, mode: 'auto' }); return { ok: true, json: async () => ({ image: { data: 'Q' } }) }; });
+assert.deepEqual(mcpOut, { content: [{ type: 'image', data: 'Q', mimeType: 'image/jpeg' }] });
+const bc = bridgeComputer('http://b/v1', 'k', 'ask', async () => ({ ok: false, status: 404, json: async () => ({ error: { message: 'Computer control needs the Mosaic desktop app.' } }) }));
+await assert.rejects(bc.act('screenshot', {}), /desktop app/);
 
 console.log('all tests passed');
