@@ -15,6 +15,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { toolUseText } from './workbench.js';
+import { listVoices, saveVoiceFile, deleteVoice, speakWith, installPiper } from './voices.mjs';
 import { blenderCall, startBlender, installBlender } from './blender.mjs';
 
 let PORT = Number(process.env.MOSAIC_PORT) || 4317;
@@ -101,6 +102,7 @@ function handle(req, res) {
   }
   if (req.method === 'POST' && path === '/v1/computer') return computerRoute(req, res, fail);
   if (req.method === 'POST' && path.startsWith('/v1/blender')) return blenderRoute(req, res, fail, path);
+  if (req.method === 'POST' && path.startsWith('/v1/voices')) return voicesRoute(req, res, fail, path);
   if (req.method !== 'POST' || path !== '/v1/chat/completions') return fail(404, 'Not found');
 
   let body = '';
@@ -191,6 +193,29 @@ function blenderRoute(req, res, fail, path) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(out));
     } catch (e) { fail(503, e.message); }
+  });
+}
+
+// Downloaded voices: list, import one file (raw body, ?file=name), delete, speak (returns a WAV), install Piper.
+function voicesRoute(req, res, fail, path) {
+  const chunks = []; let size = 0;
+  req.on('data', d => { size += d.length; if (size > 400e6) return req.destroy(); chunks.push(d); });
+  req.on('end', async () => {
+    try {
+      const raw = Buffer.concat(chunks), j = () => JSON.parse(raw.toString('utf8') || '{}');
+      if (path === '/v1/voices/speak') {
+        const { name, text, speed, speaker } = j();
+        const wav = await speakWith(name, text, { speed, speaker });
+        res.writeHead(200, { 'content-type': 'audio/wav' }); return res.end(wav);
+      }
+      const out = path === '/v1/voices' ? { voices: listVoices() }
+        : path === '/v1/voices/import' ? saveVoiceFile(new URL(req.url, 'http://x').searchParams.get('file'), raw)
+        : path === '/v1/voices/delete' ? (deleteVoice(j().name), { ok: true })
+        : path === '/v1/voices/install' ? await installPiper()
+        : null;
+      if (!out) return fail(404, 'Not found');
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(out));
+    } catch (e) { fail(400, e.message); }
   });
 }
 

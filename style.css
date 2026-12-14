@@ -149,3 +149,5 @@ body.canvas-only #panel { display: none; }
 .prun-own { margin-bottom: 10px; }
 .prun-own textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; margin: 6px 0; }
 #panel h4 { margin: 12px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.row.pv { grid-template-columns: 1fr auto; }
+.sheet a { color: var(--accent); }

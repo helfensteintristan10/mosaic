@@ -34,6 +34,7 @@ function defaults() {
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
+      ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0,
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -306,7 +307,7 @@ function renderMsgs(el, c) {
           if (a === 'copy') navigator.clipboard.writeText(m.content).then(() => toast('Copied'));
           if (a === 'note') addCard('note', { text: m.content, title: 'From ' + c.title }, nextTo(c));
           if (a === 'retry') retry(c);
-          if (a === 'speak') speechSynthesis?.speaking ? speechSynthesis.cancel() : speak(m.content);
+          if (a === 'speak') speaking() ? stopSpeaking() : speak(m.content);
         };
         d.append(meta);
       }
@@ -569,12 +570,50 @@ function runTeam(from, text, hops) {
 }
 
 // ---------- read aloud ----------
-function speak(text) {
+// Two kinds of voice: this computer's own (Settings → Speech in Windows, Spoken Content on a Mac),
+// or a downloaded Piper voice that you import into Mosaic (spoken offline by the bridge).
+let audio = null;
+const speaking = () => window.speechSynthesis?.speaking || (audio && !audio.paused);
+function stopSpeaking() { window.speechSynthesis?.cancel(); audio?.pause(); audio = null; }
+async function speak(text) {
+  stopSpeaking();
+  const st = S.settings, t = speakable(text);
+  if (st.ttsEngine === 'piper') {
+    if (!st.piperVoice) return toast('Pick or import a voice in Settings → Voice.');
+    try {
+      const r = await bridgeFetch('/voices/speak', { name: st.piperVoice, text: t, speed: st.ttsRate, speaker: st.piperSpeaker });
+      const a = audio = new Audio(URL.createObjectURL(await r.blob()));
+      a.volume = st.ttsVolume; a.onended = () => URL.revokeObjectURL(a.src);
+      await a.play();
+    } catch (e) { toast('Could not read aloud: ' + e.message); }
+    return;
+  }
   if (!window.speechSynthesis) return toast('This computer has no text-to-speech.');
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(speakable(text));
-  if (S.settings.voiceLanguage) u.lang = S.settings.voiceLanguage;
+  const u = new SpeechSynthesisUtterance(t);
+  const v = speechSynthesis.getVoices().find(v => v.name === st.ttsVoice);
+  if (v) u.voice = v; else if (st.voiceLanguage) u.lang = st.voiceLanguage;
+  Object.assign(u, { rate: st.ttsRate, pitch: st.ttsPitch, volume: st.ttsVolume });
   speechSynthesis.speak(u);
+}
+
+async function fillPiperList(sheet) {
+  const box = sheet.querySelector('.piper-list'), st = S.settings;
+  let voices;
+  try { voices = (await (await bridgeFetch('/voices')).json()).voices; }
+  catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+  if (!sheet.contains(box)) return;
+  box.innerHTML = voices.length ? voices.map(v => `<div class="row pv"><label><input type="radio" name="pv" value="${esc(v.name)}" ${v.name === st.piperVoice ? 'checked' : ''}> ${esc(v.name)} <span class="hint">${esc(v.language)}${v.speakers > 1 ? ` · ${v.speakers} speakers` : ''}</span></label>
+      <span>${v.speakers > 1 && v.name === st.piperVoice ? `Speaker <input type="number" class="pv-speaker" min="0" max="${v.speakers - 1}" value="${st.piperSpeaker}" style="width:70px"> ` : ''}<button class="pv-del" data-name="${esc(v.name)}" aria-label="Delete ${esc(v.name)}">🗑</button></span></div>`).join('')
+    : '<p class="hint">No downloaded voices yet. Import one below.</p>';
+  box.onchange = e => {
+    if (e.target.name === 'pv') { st.piperVoice = e.target.value; st.piperSpeaker = 0; save(); fillPiperList(sheet); }
+    if (e.target.matches('.pv-speaker')) { st.piperSpeaker = Number(e.target.value) || 0; save(); }
+  };
+  box.onclick = async e => {
+    const b = e.target.closest('.pv-del'); if (!b || !confirm(`Delete the voice "${b.dataset.name}"?`)) return;
+    try { await bridgeFetch('/voices/delete', { name: b.dataset.name }); if (st.piperVoice === b.dataset.name) { st.piperVoice = ''; save(); } } catch (err) { toast(err.message); }
+    fillPiperList(sheet);
+  };
 }
 
 // ---------- send later ----------
@@ -876,6 +915,17 @@ function openSettings(tab) {
       <div class="row"><label>Clean-up model</label><input class="cmodel" value="${esc(st.cleanupModel)}" placeholder="needed only when you pick an AI above"></div>
       <div class="row"><label>Send right away</label><input type="checkbox" class="chk" data-k="voiceAutoSend" ${st.voiceAutoSend ? 'checked' : ''}></div>
       <div class="row"><label>Read answers aloud</label><input type="checkbox" class="chk" data-k="readAloud" ${st.readAloud ? 'checked' : ''}> <span class="hint">or press 🔊 under any answer</span></div>
+      <h3>Reading voice</h3>
+      <div class="row"><label>Voice comes from</label><select class="tts-engine"><option value="system">This computer's voices</option><option value="piper" ${st.ttsEngine === 'piper' ? 'selected' : ''}>Downloaded voices (Piper: free, offline)</option></select></div>
+      ${st.ttsEngine === 'piper' ? `<div class="piper-list"><p class="hint">Loading your voices…</p></div>
+        <p><button class="pv-import-btn">⬆ Import voice files…</button><input type="file" class="pv-import" multiple accept=".onnx,.json" hidden> <button class="pv-install">Install Piper</button></p>
+        <p class="hint">Get a voice: listen to them at <a href="https://rhasspy.github.io/piper-samples/" target="_blank" rel="noopener">rhasspy.github.io/piper-samples</a>, then download both files of the one you like (<code>name.onnx</code> and <code>name.onnx.json</code>) from <a href="https://huggingface.co/rhasspy/piper-voices/tree/main" target="_blank" rel="noopener">huggingface.co/rhasspy/piper-voices</a> and import them both here. There are 100+ voices in 40+ languages, including German. They play offline and cost nothing. Needs the desktop app and Piper (the button installs it with Python's pip).</p>`
+      : `<div class="row"><label>Voice</label><select class="tts-voice"><option value="">Default${st.voiceLanguage ? ' for ' + esc(st.voiceLanguage) : ''}</option>${(window.speechSynthesis?.getVoices() || []).map(v => `<option value="${esc(v.name)}" ${v.name === st.ttsVoice ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select></div>
+        <div class="row"><label>Pitch: <b class="v-ttsPitch">${st.ttsPitch}</b></label><input type="range" min="0" max="2" step="0.05" class="tts-num" data-k="ttsPitch" value="${st.ttsPitch}"></div>
+        <p class="hint">More voices: Windows Settings → Time &amp; language → Speech → <b>Add voices</b>. Mac: System Settings → Accessibility → Spoken Content → System voice → <b>Manage voices</b>. Restart Mosaic after adding one.</p>`}
+      <div class="row"><label>Speed: <b class="v-ttsRate">${st.ttsRate}</b></label><input type="range" min="0.5" max="2" step="0.05" class="tts-num" data-k="ttsRate" value="${st.ttsRate}"></div>
+      <div class="row"><label>Volume: <b class="v-ttsVolume">${st.ttsVolume}</b></label><input type="range" min="0" max="1" step="0.05" class="tts-num" data-k="ttsVolume" value="${st.ttsVolume}"></div>
+      <p><button class="tts-try">▶ Try it</button></p>
       <h3>Dictionary</h3><p class="hint">One per line: what it hears => what you want. Example: <code>mosaik => Mosaic</code></p>
       <textarea class="dict" rows="5" style="width:100%">${esc(st.dictionary)}</textarea>
       <p class="hint">Free and private: run a local Whisper server (e.g. faster-whisper-server or LocalAI), add it under Providers → Your own providers, and pick it here.</p>`;
@@ -936,6 +986,30 @@ function openSettings(tab) {
   on('.accent-reset', 'onclick', () => { st.accent = ''; persist(); openSettings(); });
   on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
   on('.cumode', 'onchange', e => { st.computerMode = e.target.value; save(); });
+  on('.tts-engine', 'onchange', e => { st.ttsEngine = e.target.value; save(); openSettings('voice'); });
+  on('.tts-voice', 'onchange', e => { st.ttsVoice = e.target.value; save(); });
+  $$('.tts-num', sheet).forEach(i => i.oninput = () => { st[i.dataset.k] = Number(i.value); sheet.querySelector('.v-' + i.dataset.k).textContent = i.value; save(); });
+  on('.tts-try', 'onclick', () => speak('Hello! This is how I will read your answers in Mosaic.'));
+  if (settingsTab === 'voice' && st.ttsEngine !== 'piper' && window.speechSynthesis && !speechSynthesis.getVoices().length) speechSynthesis.onvoiceschanged = () => { speechSynthesis.onvoiceschanged = null; if (settingsTab === 'voice' && !$('#modal').hidden) openSettings('voice'); };
+  if (sheet.querySelector('.piper-list')) fillPiperList(sheet);
+  on('.pv-install', 'onclick', async e => {
+    e.target.disabled = true; e.target.textContent = 'Installing Piper…';
+    try { await bridgeFetch('/voices/install'); toast('Piper is installed.'); } catch (err) { toast(err.message); }
+    e.target.disabled = false; e.target.textContent = 'Install Piper';
+  });
+  on('.pv-import-btn', 'onclick', () => sheet.querySelector('.pv-import').click());
+  on('.pv-import', 'onchange', async e => {
+    const files = [...e.target.files];
+    if (!files.length) return;
+    toast(`Importing ${files.length} file${files.length > 1 ? 's' : ''}…`);
+    try {
+      let last;
+      for (const f of files) last = await (await bridgeFetch(`/voices/import?file=${encodeURIComponent(f.name)}`, f)).json();
+      if (last.ready) { st.piperVoice = last.name; save(); toast(`Voice "${last.name}" is ready.`); }
+      else toast(`Got it. Now import the voice's other file too (${last.name}.onnx and ${last.name}.onnx.json).`);
+    } catch (err) { toast(err.message); }
+    if (settingsTab === 'voice' && !$('#modal').hidden) openSettings('voice');
+  });
   $$('[data-q]', sheet).forEach(row => {
     const q = st.quickAgents[row.dataset.q], done = () => { save(); renderQuickAgents(); };
     row.querySelector('.q-label').oninput = e => { q.label = e.target.value.trim() || 'Agent'; done(); };
@@ -1096,16 +1170,18 @@ $('#panel').addEventListener('change', e => {
   if (e.target.matches('.p-agent')) { S.settings.panelAgent = e.target.value; save(); e.target.blur(); drawPanel(); }
   if (e.target.matches('.b-mode')) { S.settings.blenderMode = e.target.value; save(); e.target.blur(); }
 });
-async function blenderApi(path, body) {
+// POST to the bridge (desktop app). A file or blob is sent as it is, anything else as JSON.
+async function bridgeFetch(path, body) {
   const local = providerCfg('local');
-  if (!local?.key) throw new Error('Blender needs the Mosaic desktop app, or the bridge (Settings → Providers → My subscriptions).');
+  if (!local?.key) throw new Error('This needs the Mosaic desktop app, or the bridge (Settings → Providers → My subscriptions).');
+  const raw = body instanceof Blob;
   let r;
-  try { r = await fetch(`${local.base}/blender${path}`, { method: 'POST', headers: { authorization: `Bearer ${local.key}`, 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }); }
+  try { r = await fetch(local.base + path, { method: 'POST', headers: { authorization: `Bearer ${local.key}`, ...(raw ? {} : { 'content-type': 'application/json' }) }, body: raw ? body : JSON.stringify(body || {}) }); }
   catch { throw new Error('Could not reach the bridge. Is the Mosaic desktop app (or bridge.mjs) running?'); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
-  return j;
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || `HTTP ${r.status}`); }
+  return r;
 }
+const blenderApi = async (path, body) => (await bridgeFetch('/blender' + path, body)).json();
 const setBlender = (status, text) => { blender.status = status; blender.text = text; renderPanel(); };
 async function blenderCheck() {
   try { const j = await blenderApi('', { action: 'scene' }); setBlender('on', `Connected to Blender ${j.version || ''}`); }

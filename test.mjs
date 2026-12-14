@@ -11,6 +11,7 @@ import { anthropicComputerTurn, openaiComputerTurn, bridgeComputer } from './com
 import { callTool, TOOL } from './computer-mcp.mjs';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 import { codeBlocks, blenderBlocks, toolUseText } from './workbench.js';
+import { voiceFile, listVoices, saveVoiceFile, deleteVoice } from './voices.mjs';
 import { findBlender, installCommand, blenderCall } from './blender.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
@@ -258,5 +259,19 @@ assert.equal(installCommand('darwin', () => false), null);
 assert.equal(installCommand('linux'), null);
 await assert.rejects(blenderCall({ action: 'scene' }, async () => { throw new Error('ECONNREFUSED'); }), /not running/);
 await assert.rejects(blenderCall({ action: 'scene' }, async () => ({ status: 403 })), /port/);
+
+// Downloaded voices: only plain Piper file names, both files needed, delete removes both
+assert.deepEqual(voiceFile('de_DE-thorsten-medium.onnx.json'), ['de_DE-thorsten-medium', '.onnx.json']);
+for (const bad of ['../x.onnx', 'a/b.onnx', 'x.wav', '.onnx', 'x.onnx.exe', '..onnx']) assert.throws(() => voiceFile(bad), /not a Piper voice/, bad);
+{
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'voices-'));
+  assert.equal(saveVoiceFile('v1.onnx', Buffer.alloc(2000), dir).ready, false);
+  assert.deepEqual(listVoices(dir), []);
+  assert.throws(() => saveVoiceFile('v1.onnx.json', Buffer.from('{oops'), dir), /not valid JSON/);
+  assert.equal(saveVoiceFile('v1.onnx.json', Buffer.from('{"language":{"name_english":"German"},"num_speakers":3}'), dir).ready, true);
+  assert.deepEqual(listVoices(dir), [{ name: 'v1', language: 'German', speakers: 3, quality: '' }]);
+  deleteVoice('v1', dir); assert.deepEqual(listVoices(dir), []);
+}
 
 console.log('all tests passed');
