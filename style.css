@@ -108,6 +108,8 @@ body.compact .card header { padding: 2px 6px 2px 10px; }
 .tabs button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .row { display: grid; grid-template-columns: 170px 1fr; gap: 8px; align-items: center; margin: 6px 0; }
 .row.three { grid-template-columns: 170px 1fr 1fr auto; }
+.row.quick { grid-template-columns: 1fr 1.3fr 1fr auto; }
+.row.quick > * { min-width: 0; }
 .hint { color: var(--muted); font-size: 12px; }
 .swatches { display: flex; gap: 8px; flex-wrap: wrap; }
 .swatches button { width: 86px; height: 52px; border-radius: 10px; border: 2px solid var(--border); font-size: 11px; display: flex; align-items: flex-end; padding: 4px 6px; }

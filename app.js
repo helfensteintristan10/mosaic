@@ -31,7 +31,9 @@ function defaults() {
     v: 1,
     settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
-      computerUse: false, computerMode: 'ask', computerMaxSteps: 40 },
+      computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
+      // One click opens a new chat with this AI; click again for another copy.
+      quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
     custom: [],     // [{ id, label, kind, base, key }]
     skills: [
@@ -67,6 +69,8 @@ function save() {
     catch (e) { toast('Could not save: ' + e.message); }
   }, 250);
 }
+// Write a pending save at once when Mosaic closes or reloads, so the last change isn't lost.
+addEventListener('pagehide', () => { clearTimeout(saveTimer); try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} });
 
 const running = new Map(); // card id -> AbortController
 let selected = null, focusId = null;
@@ -146,6 +150,7 @@ function zoomFit() {
 // ---------- rendering ----------
 function render() {
   renderCanvasList();
+  renderQuickAgents();
   renderAgents();
   applyView();
   const host = $('#cards'); host.innerHTML = ''; $('#focus-layer').innerHTML = '';
@@ -159,6 +164,22 @@ function agentStatus(c) {
   if (c.messages.at(-1)?.error) return ['failed', '⚠', 'failed'];
   if (c.unread) return ['done', '✓', 'finished, not read yet'];
   return ['idle', '○', 'idle'];
+}
+// Each copy gets its own name ("Claude Code 2", …) so agents can message each other by name.
+function openQuickAgent(q) {
+  const names = new Set(canvas().cards.map(k => k.title));
+  let title = q.label, n = 1;
+  while (names.has(title)) title = `${q.label} ${++n}`;
+  addCard('chat', { title, provider: q.provider, model: q.model });
+}
+function renderQuickAgents() {
+  const box = $('#quick-agents'); box.innerHTML = '';
+  for (const q of S.settings.quickAgents) {
+    const b = document.createElement('button');
+    b.textContent = `＋ ${q.label}`; b.title = `New ${q.label} chat (${providerCfg(q.provider)?.label || q.provider}, ${q.model || 'default model'})`;
+    b.onclick = () => openQuickAgent(q);
+    box.append(b);
+  }
 }
 function renderAgents() {
   const ul = $('#agent-list'); ul.innerHTML = '';
@@ -320,7 +341,7 @@ function bindCard(el, c) {
   if (tg) tg.onclick = () => { c.editing = !c.editing; save(); rerenderCard(c); };
 
   if (c.type === 'chat') {
-    el.querySelector('.prov').onchange = e => { c.provider = e.target.value; c.model = ''; save(); rerenderCard(c); };
+    el.querySelector('.prov').onchange = e => { c.provider = e.target.value; c.model = MODEL_HINTS[c.provider]?.[0] || ''; save(); rerenderCard(c); };
     el.querySelector('.model').onchange = e => { c.model = e.target.value.trim(); save(); };
     el.querySelector('.fetch').onclick = async () => {
       const cfg = providerCfg(c.provider);
@@ -665,7 +686,9 @@ function nextTo(c) { return { x: c.x + c.w + 60, y: c.y }; }
 function viewCenter() { const r = vp.getBoundingClientRect(); return toWorld(r.left + r.width / 2 - 200, r.top + r.height / 2 - 250); }
 function addCard(type, props = {}, at, cv = canvas(), { quiet } = {}) {
   const [w, h] = CARD_SIZE[type];
-  const p = at || viewCenter();
+  let p = at || viewCenter();
+  // Several new cards in a row fan out instead of hiding exactly behind each other.
+  if (!at) while (cv.cards.some(k => Math.abs(k.x - p.x) < 10 && Math.abs(k.y - p.y) < 10)) p = { x: p.x + 36, y: p.y + 36 };
   const n = cv.cards.filter(k => k.type === type).length + 1;
   const base = { chat: { title: `Chat ${n}`, provider: S.settings.defaultProvider, model: S.settings.defaultModel, messages: [], system: '' },
                  note: { title: `Note ${n}`, text: '', editing: true },
@@ -854,6 +877,12 @@ function openSettings(tab) {
       <div class="row"><label>Agents on the same canvas can message each other</label><input type="checkbox" class="chk" data-k="agentsTalk" ${st.agentsTalk ? 'checked' : ''}></div>
       <div class="row"><label>Notify me when an agent finishes</label><input type="checkbox" class="chk notify" data-k="notify" ${st.notify ? 'checked' : ''}> <span class="hint">while Mosaic is in the background</span></div>
       <p class="hint">Each chat is told the names of the other chats on its canvas. They talk in text, right in their chats: <code>@@Reviewer: what do you think?</code> sends a message, and <code>@@task Coder: build the login page</code> hands over a task, whose result comes back to the sender by itself. It goes on until the limit below. Tip: give your chats clear names and roles (⚙ → System prompt), then ask one of them to start.</p>
+      <h3>Quick agents</h3><p class="hint">Buttons in the sidebar: each click opens a new chat with that AI, so you can run several copies side by side.</p>
+      ${st.quickAgents.map((q, i) => `<div class="row quick" data-q="${i}"><input class="q-label" value="${esc(q.label)}" placeholder="Name" aria-label="Name">
+        <select class="q-prov" aria-label="Provider">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === q.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
+        <input class="q-model" list="qm-${i}" value="${esc(q.model)}" placeholder="model" aria-label="Model"><datalist id="qm-${i}">${(MODEL_HINTS[q.provider] || []).map(m => `<option value="${esc(m)}">`).join('')}</datalist>
+        <button class="q-del" title="Remove" aria-label="Remove">✕</button></div>`).join('')}
+      <p><button class="q-add">＋ Add quick agent</button></p>
       <h3>Flows</h3><p class="hint"><p class="hint">Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes on: into the next chat as a message, into a note as a new section, into a live card if it contains an html block, or into a web card if it contains a link. Click an arrow to add an instruction or remove it.</p>
       <div class="row"><label>Max hand-offs / agent messages in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
       <div class="row"><label>Enter sends (Shift+Enter = new line)</label><input type="checkbox" class="chk" data-k="sendOnEnter" ${st.sendOnEnter ? 'checked' : ''}></div>
@@ -900,6 +929,14 @@ function openSettings(tab) {
   on('.accent-reset', 'onclick', () => { st.accent = ''; persist(); openSettings(); });
   on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
   on('.cumode', 'onchange', e => { st.computerMode = e.target.value; save(); });
+  $$('[data-q]', sheet).forEach(row => {
+    const q = st.quickAgents[row.dataset.q], done = () => { save(); renderQuickAgents(); };
+    row.querySelector('.q-label').oninput = e => { q.label = e.target.value.trim() || 'Agent'; done(); };
+    row.querySelector('.q-prov').onchange = e => { q.provider = e.target.value; q.model = MODEL_HINTS[q.provider]?.[0] || ''; done(); openSettings('flows'); };
+    row.querySelector('.q-model').oninput = e => { q.model = e.target.value.trim(); done(); };
+    row.querySelector('.q-del').onclick = () => { st.quickAgents.splice(row.dataset.q, 1); done(); openSettings('flows'); };
+  });
+  on('.q-add', 'onclick', () => { st.quickAgents.push({ label: 'New agent', provider: st.defaultProvider, model: MODEL_HINTS[st.defaultProvider]?.[0] || '' }); save(); renderQuickAgents(); openSettings('flows'); });
   $$('.num', sheet).forEach(i => i.oninput = () => { st[i.dataset.k] = Number(i.value); const v = sheet.querySelector('.v-' + i.dataset.k); if (v) v.textContent = i.value + (/opacity/i.test(i.dataset.k) ? '' : 'px'); persist(); });
   $$('.chk', sheet).forEach(i => i.onchange = () => { st[i.dataset.k] = i.checked; persist(); });
   on('.wallpaper', 'onchange', e => { st.wallpaper = e.target.value.trim(); persist(); });
@@ -998,6 +1035,8 @@ function openPalette() {
     ['🔑 Providers & keys', () => openSettings('providers')], ['⤢ Fit everything', zoomFit],
     ['↶ Restore last deleted', restoreLast], ['🤝 Toggle agents talking to each other', () => { S.settings.agentsTalk = !S.settings.agentsTalk; save(); toast(S.settings.agentsTalk ? 'Agents on a canvas can now message each other.' : 'Agents no longer message each other.'); }],
     ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['📣 Ask all chats', () => ACTS['ask-all']()], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
+    ...S.settings.quickAgents.map(q => [`＋ New ${q.label}`, () => openQuickAgent(q)]),
+    ['🤖 Quick agents', () => openSettings('flows')],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
   const items = [...S.canvases.flatMap(cv => cv.cards.map(c => ({

@@ -17,8 +17,11 @@ export const PROVIDERS = {
 };
 
 // Suggestions only: the model box is free text, and ⟳ loads the account's real list.
+// The first entry is what a chat gets when you switch it to that provider.
 export const MODEL_HINTS = {
-  local: ['claude', 'claude:claude-fable-5-2', 'claude:claude-opus-5-5', 'claude:claude-sonnet-5-5', 'claude:claude-haiku-5-5', 'claude:opus', 'claude:sonnet', 'claude:haiku', 'codex', 'gemini'],
+  openai: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-astra'],
+  openrouter: ['openai/gpt-6.3-astra', 'anthropic/claude-opus-5-5'],
+  local: ['claude', 'claude:claude-fable-5-2', 'claude:claude-opus-5-5', 'claude:claude-sonnet-5-5', 'claude:claude-haiku-5-5', 'claude:opus', 'claude:sonnet', 'claude:haiku', 'codex', 'codex:gpt-6.3-astra', 'gemini'],
   anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
 };
 

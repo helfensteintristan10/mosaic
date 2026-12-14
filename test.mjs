@@ -222,4 +222,8 @@ assert.deepEqual(mcpOut, { content: [{ type: 'image', data: 'Q', mimeType: 'imag
 const bc = bridgeComputer('http://b/v1', 'k', 'ask', async () => ({ ok: false, status: 404, json: async () => ({ error: { message: 'Computer control needs the Mosaic desktop app.' } }) }));
 await assert.rejects(bc.act('screenshot', {}), /desktop app/);
 
+// GPT-6.3 Astra through the ChatGPT subscription (Codex)
+assert.deepEqual(parseModel('codex:gpt-6.3-astra'), { agent: 'codex', model: 'gpt-6.3-astra' });
+assert.deepEqual(AGENTS.codex.args('gpt-6.3-astra', ''), ['exec', '--skip-git-repo-check', '-m', 'gpt-6.3-astra', '-']);
+
 console.log('all tests passed');
