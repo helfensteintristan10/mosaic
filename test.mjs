@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { parseSSE, extractDelta, extractError, buildRequest } from './providers.js';
 import { md } from './markdown.js';
 import { applyDictionary, cleanupPrompt, transcribeRequest } from './voice.js';
-import { teamPrompt, parseAgentMessages } from './team.js';
+import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
+import { parseWhen, speakable } from './extras.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, safeCss, skillsPrompt, parseSkillRequest } from './plugins.js';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 
@@ -114,5 +115,23 @@ assert.equal(parseSkillRequest('@@skill summarize', ['summarize']), 'summarize')
 assert.equal(parseSkillRequest('Sure!\n@@skill  SUMMARIZE \n', ['summarize']), 'summarize');
 assert.equal(parseSkillRequest('@@skill hack', ['summarize']), null);
 assert.equal(parseSkillRequest('use @@skill summarize inline', ['summarize']), null);
+
+// lead agent creates agents
+assert.deepEqual(parseSpawns('Plan:\n@@new Tester: You write tests.\nBe strict.\n@@task Tester: test login'), [{ title: 'Tester', system: 'You write tests.\nBe strict.' }]);
+assert.deepEqual(parseAgentMessages('@@new Tester: role\n@@task Tester: go', ['Tester']), [{ to: 'Tester', text: 'go', task: true }]);
+assert.ok(teamPrompt('Lead', []).includes('(none yet)') && teamPrompt('Lead', []).includes('@@new'));
+
+// send later
+const base = new Date(2026, 11, 14, 10, 0, 0).getTime();
+assert.equal(parseWhen('30', base), base + 30 * 60000);
+assert.equal(parseWhen('30m', base), base + 30 * 60000);
+assert.equal(parseWhen('2h', base), base + 120 * 60000);
+assert.equal(parseWhen('1h 30m', base), base + 90 * 60000);
+assert.equal(parseWhen('14:30', base), new Date(2026, 11, 14, 14, 30).getTime());
+assert.equal(parseWhen('9:15', base), new Date(2026, 11, 15, 9, 15).getTime()); // already past today → tomorrow
+assert.equal(parseWhen('25:00', base), null); assert.equal(parseWhen('soon', base), null); assert.equal(parseWhen('', base), null);
+
+// read aloud
+assert.equal(speakable('# Hi\n**Bold** and `x` see [docs](https://a.b)\n```js\ncode()\n```\n- item'), 'Hi Bold and x see docs (code) item');
 
 console.log('all tests passed');

@@ -60,6 +60,12 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Agents talk to each other** | Turn on **Settings → Flows & agents → Agents on the same canvas can message each other**. Each chat then knows the others by name, and they talk in text right in their chats. `@@Reviewer: what do you think?` sends a message. `@@task Coder: build the login page` hands over a **task**: Coder does it, and the result comes back to the sender by itself. It goes on up to a limit you set. Mix any AIs: a Claude writer, a GPT reviewer, a Gemini tester. |
 | **Skills** | Like Claude's skills: a name, a description and instructions. Start a message with `/name` to use one, or tick **AI can load it**: every chat then sees the descriptions and loads a skill's instructions by itself when it fits (it answers `@@skill name`, and Mosaic hands it the instructions). Import `SKILL.md` files made for Claude Code, or export your own. Settings → Skills. |
 | **Plugins** | Bundles of skills, ready-made agents, live cards and looks. Comes with *Code team* (Planner → Coder → Reviewer), *Writing studio*, *Handy cards* and *Neon skin*. Install more from a file or a link, turn them on and off, export them to share. Add their agents and cards with **🧰 From plugins**. Settings → Plugins. |
+| **Lead agent builds its own team** | With agents talking turned on, a chat can write `@@new Artist: You draw pixel art.` and Mosaic adds a new chat with that role to the canvas (up to 12 per canvas), which it can then give tasks to. |
+| **Agents panel** | The sidebar lists every chat on the canvas with its state: working, done, failed or unread. Click one to jump to it. |
+| **Ask all chats** | 📣 sends one message to every chat on the canvas at once, to compare their answers. |
+| **Send later** | ⏰ next to Send: `30m`, `2h`, `1h 30m` or a time like `14:30`. The list under the box lets you cancel. Mosaic has to be open for it to send. |
+| **Notifications** | A desktop notification when a chat finishes while Mosaic is in the background. Settings → Flows & agents. |
+| **Read aloud** | 🔊 under any answer reads it out (code is skipped). Turn on *read every answer aloud* in Settings → Voice. |
 | **@ mentions** | `@Note 1` adds that card's contents (note, chat transcript, HTML, link) to your message. |
 | **Focus** | ⤢ on a card, or press F, fills the screen with it. Esc goes back. |
 | **Find** | Ctrl+K searches every card, every chat's text, canvases and actions. |

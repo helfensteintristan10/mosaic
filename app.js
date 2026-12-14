@@ -1,7 +1,8 @@
 import { PROVIDERS, MODEL_HINTS, streamChat, listModels } from './providers.js';
 import { md, esc } from './markdown.js';
 import { startRecording, transcribe, applyDictionary, cleanupPrompt } from './voice.js';
-import { teamPrompt, parseAgentMessages } from './team.js';
+import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
+import { parseWhen, speakable } from './extras.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -28,7 +29,7 @@ function defaults() {
   return {
     v: 1,
     settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
-      agentsTalk: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false },
+      agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false },
     providers: {},  // id -> { key, base } overrides for built-ins
     custom: [],     // [{ id, label, kind, base, key }]
     skills: [
@@ -36,7 +37,7 @@ function defaults() {
       { name: 'eli5', description: 'Explain simply for a beginner', text: 'Explain this simply, as if I were new to the topic:' },
       { name: 'card', description: 'Build a tool or widget the user can pin as a live card', auto: true, text: 'Build this as one self-contained HTML file (inline CSS and JS, no external files) in a single ```html code block, so I can pin it as a live card:' },
     ],
-    plugins: [],
+    plugins: [], scheduled: [],
     canvases: [c], active: c.id, trash: [],
   };
 }
@@ -143,12 +144,38 @@ function zoomFit() {
 // ---------- rendering ----------
 function render() {
   renderCanvasList();
+  renderAgents();
   applyView();
   const host = $('#cards'); host.innerHTML = ''; $('#focus-layer').innerHTML = '';
   for (const c of canvas().cards) (c.id === focusId ? $('#focus-layer') : host).append(cardEl(c));
   $('#empty-hint').hidden = canvas().cards.length > 0;
   drawArrows();
 }
+// ---------- agents panel ----------
+function agentStatus(c) {
+  if (running.has(c.id)) return ['working', '●', 'working'];
+  if (c.messages.at(-1)?.error) return ['failed', '⚠', 'failed'];
+  if (c.unread) return ['done', '✓', 'finished, not read yet'];
+  return ['idle', '○', 'idle'];
+}
+function renderAgents() {
+  const ul = $('#agent-list'); ul.innerHTML = '';
+  const all = S.canvases.flatMap(cv => cv.cards.filter(k => k.type === 'chat').map(c => [c, cv]));
+  if (!all.length) { ul.innerHTML = '<li class="hint" style="padding:4px 8px">No chats yet</li>'; return; }
+  for (const [c, cv] of all) {
+    const [cls, icon, label] = agentStatus(c);
+    const li = document.createElement('li');
+    li.innerHTML = `<button class="name" title="${esc(c.title)}: ${label}${S.canvases.length > 1 ? ' · ' + esc(cv.name) : ''}"><span class="st st-${cls}" aria-label="${label}">${icon}</span> ${esc(c.title)}</button>`;
+    li.querySelector('button').onclick = () => jumpTo(c, cv);
+    ul.append(li);
+  }
+}
+function jumpTo(c, cv) {
+  S.active = cv.id; focusId = null; selected = c.id; c.unread = false;
+  const r = vp.getBoundingClientRect(); cv.view.z = 1; cv.view.x = r.width / 2 - c.x - c.w / 2; cv.view.y = r.height / 2 - c.y - c.h / 2;
+  save(); render();
+}
+
 function renderCanvasList() {
   const ul = $('#canvas-list'); ul.innerHTML = '';
   for (const c of S.canvases) {
@@ -204,8 +231,10 @@ function fillBody(el, c) {
         <label>Max tokens</label><input class="maxt" type="number" min="1" placeholder="8192" value="${esc(c.maxTokens ?? '')}">
         <label></label><div><button class="clear">🧹 Clear chat</button> <button class="dup">⧉ Duplicate</button> <button class="export">⬇ Export .md</button></div>
       </div>` : ''}
+      ${S.scheduled.filter(x => x.card === c.id).map(x => `<div class="sched">⏰ ${new Date(x.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}: ${esc(x.text.slice(0, 60))}${x.text.length > 60 ? '…' : ''} <button data-x="${x.id}">Cancel</button></div>`).join('')}
       <div class="msgs" aria-live="polite"></div>
       <form class="composer"><textarea rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card"></textarea>
+      <button type="button" class="later" title="Send later" aria-label="Send later">⏰</button>
       <button type="button" class="mic ${dictation?.card === c ? 'rec' : ''}" title="Voice typing (Ctrl+M)" aria-label="Voice typing">${dictation?.card === c ? '⏺' : '🎙'}</button>
       ${running.has(c.id) ? '<button type="button" class="stop">■ Stop</button>' : '<button class="send">Send</button>'}</form>`;
     renderMsgs(el, c);
@@ -243,12 +272,13 @@ function renderMsgs(el, c) {
       });
       if (!m.pending) {
         const meta = document.createElement('div'); meta.className = 'meta';
-        meta.innerHTML = `<span>${esc(m.model || '')}</span><button data-a="copy">Copy</button><button data-a="note">→ Note</button>${i === c.messages.length - 1 ? '<button data-a="retry">↻ Retry</button>' : ''}`;
+        meta.innerHTML = `<span>${esc(m.model || '')}</span><button data-a="copy">Copy</button><button data-a="note">→ Note</button><button data-a="speak" title="Read aloud (click again to stop)">🔊</button>${i === c.messages.length - 1 ? '<button data-a="retry">↻ Retry</button>' : ''}`;
         meta.onclick = e => {
           const a = e.target.dataset.a;
           if (a === 'copy') navigator.clipboard.writeText(m.content).then(() => toast('Copied'));
           if (a === 'note') addCard('note', { text: m.content, title: 'From ' + c.title }, nextTo(c));
           if (a === 'retry') retry(c);
+          if (a === 'speak') speechSynthesis?.speaking ? speechSynthesis.cancel() : speak(m.content);
         };
         d.append(meta);
       }
@@ -269,7 +299,7 @@ function bindCard(el, c) {
   const h = el.querySelector('header'), title = el.querySelector('.title');
   el.addEventListener('pointerdown', () => select(c.id));
   title.ondblclick = e => { e.stopPropagation(); title.contentEditable = 'true'; title.focus(); document.getSelection().selectAllChildren(title); };
-  title.onblur = () => { title.contentEditable = 'false'; c.title = title.textContent.trim() || c.title; save(); };
+  title.onblur = () => { title.contentEditable = 'false'; c.title = title.textContent.trim() || c.title; save(); renderAgents(); };
   title.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); title.blur(); } };
   h.ondblclick = e => { if (e.target === h) toggleFocus(c.id); };
   h.addEventListener('pointerdown', e => {
@@ -326,6 +356,17 @@ function bindBody(el, c) {
     ta.value = ''; sendChat(c, t);
   };
   form.querySelector('.mic').onclick = () => toggleDictation(c);
+  form.querySelector('.later').onclick = async () => {
+    const t = ta.value.trim(); if (!t) return toast('Write the message first, then press ⏰.');
+    const when = await ask('Send when? e.g. 30m, 2h, 1h 30m or 14:30', '1h');
+    if (when === null) return;
+    const at = parseWhen(when);
+    if (!at) return toast('I didn\'t understand that time. Try 30m, 2h or 14:30.');
+    S.scheduled.push({ id: uid(), card: c.id, text: t, at });
+    ta.value = ''; save(); rerenderCard(c);
+    toast(`Scheduled for ${new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}. Mosaic must be open then.`);
+  };
+  $$('.sched [data-x]', el).forEach(b => b.onclick = () => { S.scheduled = S.scheduled.filter(x => x.id !== b.dataset.x); save(); rerenderCard(c); });
   const stop = form.querySelector('.stop'); if (stop) stop.onclick = () => running.get(c.id)?.abort();
   const sys = el.querySelector('.sys'); if (sys) sys.oninput = () => { c.system = sys.value; save(); };
   const temp = el.querySelector('.temp'); if (temp) temp.oninput = () => { c.temperature = temp.value; save(); };
@@ -376,7 +417,7 @@ async function runTurn(c, hops, replyTo = null) {
   c.messages.push(reply);
   const ctrl = new AbortController();
   running.set(c.id, ctrl);
-  rerenderCard(c);
+  rerenderCard(c); renderAgents();
   try {
     await streamChat(cfg, { model: c.model, messages: history, system: systemFor(c), temperature: c.temperature, maxTokens: c.maxTokens,
       extra: c.provider === 'local' ? { permission_mode: c.permissions || undefined, cwd: c.cwd || undefined } : undefined }, t => { reply.content += t; refreshMsgs(c); }, ctrl.signal);
@@ -385,8 +426,16 @@ async function runTurn(c, hops, replyTo = null) {
   } finally {
     delete reply.pending;
     running.delete(c.id);
+    if (document.hidden || selected !== c.id) c.unread = true;
     save();
-    rerenderCard(c);
+    rerenderCard(c); renderAgents();
+  }
+  if (!reply.error && reply.content) {
+    if (S.settings.readAloud) speak(reply.content);
+    if (S.settings.notify && document.hidden && window.Notification?.permission === 'granted') {
+      const n = new Notification(`${c.title} is done`, { body: speakable(reply.content).slice(0, 140) });
+      n.onclick = () => { window.focus(); const cv = findCard(c.id)[1]; if (cv) jumpTo(c, cv); };
+    }
   }
   const wanted = !reply.error && reply.content && parseSkillRequest(reply.content, autoSkills().map(k => k.name));
   if (wanted) {
@@ -414,7 +463,7 @@ function teamPeers(c) {
 }
 function systemFor(c) {
   const peers = teamPeers(c);
-  const team = peers.length ? teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') }))) : '';
+  const team = S.settings.agentsTalk ? teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') }))) : '';
   return [c.system, team, skillsPrompt(autoSkills())].filter(Boolean).join('\n\n');
 }
 
@@ -449,7 +498,17 @@ function openPluginPicker() {
     if (!S.settings.agentsTalk) { S.settings.agentsTalk = true; save(); toast('Turned on "agents can message each other" so the team can work together.'); }
   };
 }
+const MAX_AGENTS = 12; // per canvas, so a lead agent can't flood it
 function runTeam(from, text, hops) {
+  if (!S.settings.agentsTalk) return;
+  const cv = findCard(from.id)[1];
+  parseSpawns(text).forEach((s, i) => {
+    if (cv.cards.some(k => k.title.toLowerCase() === s.title.toLowerCase())) return;
+    if (cv.cards.filter(k => k.type === 'chat').length >= MAX_AGENTS) return toast(`Not creating "${s.title}": a canvas holds at most ${MAX_AGENTS} agents.`);
+    addCard('chat', { title: s.title, system: s.system, provider: from.provider, model: from.model, permissions: from.permissions, cwd: from.cwd },
+      { x: from.x + i * (CARD_SIZE.chat[0] + 40), y: from.y + from.h + 80 }, cv, { quiet: true });
+    toast(`"${from.title}" created a new agent: ${s.title}`);
+  });
   const peers = teamPeers(from);
   const msgs = parseAgentMessages(text, peers.map(p => p.title));
   if (!msgs.length) return;
@@ -460,6 +519,25 @@ function runTeam(from, text, hops) {
     else deliver(to, `Message from "${from.title}":\n\n${m.text}`, hops + 1);
   }
 }
+
+// ---------- read aloud ----------
+function speak(text) {
+  if (!window.speechSynthesis) return toast('This computer has no text-to-speech.');
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(speakable(text));
+  if (S.settings.voiceLanguage) u.lang = S.settings.voiceLanguage;
+  speechSynthesis.speak(u);
+}
+
+// ---------- send later ----------
+function checkScheduled() {
+  const due = S.scheduled.filter(x => x.at <= Date.now());
+  if (!due.length) return;
+  S.scheduled = S.scheduled.filter(x => !due.includes(x));
+  save();
+  for (const x of due) { const c = findCard(x.card)[0]; if (c) deliver(c, x.text, 0); }
+}
+setInterval(checkScheduled, 15000);
 
 // ---------- voice typing ----------
 let dictation = null; // { card, stop }
@@ -565,19 +643,20 @@ function startConnect(e, from) {
 // ---------- card ops ----------
 function nextTo(c) { return { x: c.x + c.w + 60, y: c.y }; }
 function viewCenter() { const r = vp.getBoundingClientRect(); return toWorld(r.left + r.width / 2 - 200, r.top + r.height / 2 - 250); }
-function addCard(type, props = {}, at) {
+function addCard(type, props = {}, at, cv = canvas(), { quiet } = {}) {
   const [w, h] = CARD_SIZE[type];
   const p = at || viewCenter();
-  const n = canvas().cards.filter(k => k.type === type).length + 1;
+  const n = cv.cards.filter(k => k.type === type).length + 1;
   const base = { chat: { title: `Chat ${n}`, provider: S.settings.defaultProvider, model: S.settings.defaultModel, messages: [], system: '' },
                  note: { title: `Note ${n}`, text: '', editing: true },
                  html: { title: `Card ${n}`, code: '', editing: false },
                  web:  { title: `Web ${n}`, url: '' } }[type];
   const c = { ...base, ...props, id: uid(), type, x: Math.round(p.x), y: Math.round(p.y), w: props.w || w, h: props.h || h };
   if (type === 'chat') c.messages = (props.messages || []).filter(m => !m.pending);
-  canvas().cards.push(c);
-  selected = c.id; save(); render();
-  if (type === 'chat') cardDom(c.id)?.querySelector('.composer textarea')?.focus();
+  cv.cards.push(c);
+  if (!quiet) selected = c.id;
+  save(); render();
+  if (type === 'chat' && !quiet) cardDom(c.id)?.querySelector('.composer textarea')?.focus();
   return c;
 }
 function deleteCard(id) {
@@ -600,6 +679,8 @@ function restoreLast() {
 function select(id) {
   if (selected === id) return;
   selected = id;
+  const c = findCard(id)[0];
+  if (c?.unread) { c.unread = false; save(); renderAgents(); }
   $$('.card').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
 }
 function toggleFocus(id) { focusId = focusId === id ? null : id; render(); }
@@ -744,12 +825,14 @@ function openSettings(tab) {
       <div class="row"><label>Clean up with</label><select class="cprov"><option value="">The chat's own AI</option>${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === st.cleanupProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
       <div class="row"><label>Clean-up model</label><input class="cmodel" value="${esc(st.cleanupModel)}" placeholder="needed only when you pick an AI above"></div>
       <div class="row"><label>Send right away</label><input type="checkbox" class="chk" data-k="voiceAutoSend" ${st.voiceAutoSend ? 'checked' : ''}></div>
+      <div class="row"><label>Read answers aloud</label><input type="checkbox" class="chk" data-k="readAloud" ${st.readAloud ? 'checked' : ''}> <span class="hint">or press 🔊 under any answer</span></div>
       <h3>Dictionary</h3><p class="hint">One per line: what it hears => what you want. Example: <code>mosaik => Mosaic</code></p>
       <textarea class="dict" rows="5" style="width:100%">${esc(st.dictionary)}</textarea>
       <p class="hint">Free and private: run a local Whisper server (e.g. faster-whisper-server or LocalAI), add it under Providers → Your own providers, and pick it here.</p>`;
   } else if (settingsTab === 'flows') {
     body = `<h3>Agents talk to each other</h3>
       <div class="row"><label>Agents on the same canvas can message each other</label><input type="checkbox" class="chk" data-k="agentsTalk" ${st.agentsTalk ? 'checked' : ''}></div>
+      <div class="row"><label>Notify me when an agent finishes</label><input type="checkbox" class="chk notify" data-k="notify" ${st.notify ? 'checked' : ''}> <span class="hint">while Mosaic is in the background</span></div>
       <p class="hint">Each chat is told the names of the other chats on its canvas. They talk in text, right in their chats: <code>@@Reviewer: what do you think?</code> sends a message, and <code>@@task Coder: build the login page</code> hands over a task, whose result comes back to the sender by itself. It goes on until the limit below. Tip: give your chats clear names and roles (⚙ → System prompt), then ask one of them to start.</p>
       <h3>Flows</h3><p class="hint"><p class="hint">Drag the dot on a card's right edge onto another card. When a chat finishes, its answer goes on: into the next chat as a message, into a note as a new section, into a live card if it contains an html block, or into a web card if it contains a link. Click an arrow to add an instruction or remove it.</p>
       <div class="row"><label>Max hand-offs / agent messages in a row</label><input type="number" min="1" max="1000" class="num" data-k="flowMaxHops" value="${st.flowMaxHops}"></div>
@@ -844,6 +927,10 @@ function openSettings(tab) {
     catch (err) { toast('Could not install: ' + err.message); }
     openSettings('plugins');
   });
+  on('.notify', 'onchange', async e => {
+    st.notify = e.target.checked; save();
+    if (st.notify && window.Notification && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') toast('Notifications are blocked: allow them for Mosaic in your system settings.');
+  });
   on('.pmine', 'onclick', () => download('my-skills.mosaic-plugin.json', JSON.stringify({ name: 'My skills', version: '1.0.0', description: 'Skills shared from Mosaic', skills: S.skills }, null, 2)));
   const exportWs = withKeys => {
     const data = structuredClone(S);
@@ -881,13 +968,13 @@ function openPalette() {
     ['🗂 New canvas', newCanvasAct], ['⚙️ Settings', () => openSettings()], ['🎨 Appearance', () => openSettings('appearance')],
     ['🔑 Providers & keys', () => openSettings('providers')], ['⤢ Fit everything', zoomFit],
     ['↶ Restore last deleted', restoreLast], ['🤝 Toggle agents talking to each other', () => { S.settings.agentsTalk = !S.settings.agentsTalk; save(); toast(S.settings.agentsTalk ? 'Agents on a canvas can now message each other.' : 'Agents no longer message each other.'); }],
-    ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
+    ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['📣 Ask all chats', () => ACTS['ask-all']()], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
   const items = [...S.canvases.flatMap(cv => cv.cards.map(c => ({
     label: `${{ chat: '💬', note: '📝', html: '🧩', web: '🌐' }[c.type]} ${c.title}`, hint: cv.name,
     text: c.type === 'chat' ? c.messages.map(m => m.shown ?? m.content ?? '').join(' ') : (c.text || c.code || c.url || ''),
-    fn: () => { S.active = cv.id; focusId = null; selected = c.id; const r = vp.getBoundingClientRect(); cv.view.z = 1; cv.view.x = r.width / 2 - c.x - c.w / 2; cv.view.y = r.height / 2 - c.y - c.h / 2; save(); render(); },
+    fn: () => jumpTo(c, cv),
   }))), ...S.canvases.map(cv => ({ label: `🗂 ${cv.name}`, hint: 'canvas', fn: () => { S.active = cv.id; focusId = null; save(); render(); } })), ...actions];
   const sheet = openModal('<div class="palette"><input placeholder="Jump to a card, canvas or action… (searches chat text too)" aria-label="Search"><ul></ul></div>');
   const inp = sheet.querySelector('input'), ul = sheet.querySelector('ul');
@@ -914,7 +1001,13 @@ async function newCanvasAct() { const n = await ask('Canvas name', `Canvas ${S.c
 const ACTS = {
   'new-chat': () => addCard('chat'), 'new-note': () => addCard('note'), 'new-html': () => addCard('html', { editing: true }),
   'new-web': async () => { const u = await ask('Web address', 'https://'); if (u) addCard('web', { url: /^https?:\/\//.test(u) ? u : 'https://' + u, title: u.replace(/^https?:\/\//, '').slice(0, 30) }); },
-  'new-canvas': newCanvasAct, 'from-plugins': openPluginPicker, palette: openPalette, settings: () => openSettings(),
+  'new-canvas': newCanvasAct, 'from-plugins': openPluginPicker,
+  'ask-all': async () => {
+    const chats = canvas().cards.filter(k => k.type === 'chat');
+    if (!chats.length) return toast('There are no chats on this canvas yet.');
+    const t = await ask(`Ask all ${chats.length} chats on this canvas the same thing`, '');
+    if (t?.trim()) chats.forEach(c => deliver(c, t.trim(), 0));
+  }, palette: openPalette, settings: () => openSettings(),
   'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-fit': zoomFit,
@@ -941,4 +1034,5 @@ document.addEventListener('keydown', e => {
 
 applyAppearance();
 render();
+checkScheduled();
 if (!Object.values(S.providers).some(p => p.key) && !S.custom.length && !S.canvases.some(c => c.cards.length)) setTimeout(() => openSettings('providers'), 300);
