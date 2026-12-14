@@ -34,7 +34,7 @@ function defaults() {
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
-      ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0,
+      ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -573,15 +573,26 @@ function runTeam(from, text, hops) {
 // Two kinds of voice: this computer's own (Settings → Speech in Windows, Spoken Content on a Mac),
 // or a downloaded Piper voice that you import into Mosaic (spoken offline by the bridge).
 let audio = null;
+// ElevenLabs: your own API key; the voices are the ones in your ElevenLabs account ("My Voices").
+async function eleven(path, init = {}) {
+  const key = S.providers.elevenlabs?.key;
+  if (!key) throw new Error('Add your ElevenLabs API key in Settings → Voice.');
+  const r = await fetch('https://api.elevenlabs.io/v1' + path, { ...init, headers: { ...init.headers, 'xi-api-key': key } });
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(`ElevenLabs: ${j.detail?.message || j.detail?.status || (typeof j.detail === 'string' ? j.detail : '') || 'HTTP ' + r.status}`); }
+  return r;
+}
 const speaking = () => window.speechSynthesis?.speaking || (audio && !audio.paused);
 function stopSpeaking() { window.speechSynthesis?.cancel(); audio?.pause(); audio = null; }
 async function speak(text) {
   stopSpeaking();
   const st = S.settings, t = speakable(text);
-  if (st.ttsEngine === 'piper') {
-    if (!st.piperVoice) return toast('Pick or import a voice in Settings → Voice.');
+  if (st.ttsEngine === 'piper' || st.ttsEngine === 'eleven') {
+    if (!(st.ttsEngine === 'piper' ? st.piperVoice : st.elevenVoice)) return toast('Pick a voice in Settings → Voice.');
     try {
-      const r = await bridgeFetch('/voices/speak', { name: st.piperVoice, text: t, speed: st.ttsRate, speaker: st.piperSpeaker });
+      const r = st.ttsEngine === 'piper' ? await bridgeFetch('/voices/speak', { name: st.piperVoice, text: t, speed: st.ttsRate, speaker: st.piperSpeaker }) : await eleven(`/text-to-speech/${encodeURIComponent(st.elevenVoice)}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        // ElevenLabs allows speed 0.7–1.2 only.
+        body: JSON.stringify({ text: t.slice(0, 5000), model_id: st.elevenModel || 'eleven_multilingual_v2', voice_settings: { speed: Math.min(Math.max(st.ttsRate, 0.7), 1.2) } }) });
       const a = audio = new Audio(URL.createObjectURL(await r.blob()));
       a.volume = st.ttsVolume; a.onended = () => URL.revokeObjectURL(a.src);
       await a.play();
@@ -916,8 +927,12 @@ function openSettings(tab) {
       <div class="row"><label>Send right away</label><input type="checkbox" class="chk" data-k="voiceAutoSend" ${st.voiceAutoSend ? 'checked' : ''}></div>
       <div class="row"><label>Read answers aloud</label><input type="checkbox" class="chk" data-k="readAloud" ${st.readAloud ? 'checked' : ''}> <span class="hint">or press 🔊 under any answer</span></div>
       <h3>Reading voice</h3>
-      <div class="row"><label>Voice comes from</label><select class="tts-engine"><option value="system">This computer's voices</option><option value="piper" ${st.ttsEngine === 'piper' ? 'selected' : ''}>Downloaded voices (Piper: free, offline)</option></select></div>
-      ${st.ttsEngine === 'piper' ? `<div class="piper-list"><p class="hint">Loading your voices…</p></div>
+      <div class="row"><label>Voice comes from</label><select class="tts-engine"><option value="system">This computer's voices</option><option value="piper" ${st.ttsEngine === 'piper' ? 'selected' : ''}>Downloaded voices (Piper: free, offline)</option><option value="eleven" ${st.ttsEngine === 'eleven' ? 'selected' : ''}>ElevenLabs (your API key)</option></select></div>
+      ${st.ttsEngine === 'eleven' ? `<div class="row"><label>ElevenLabs API key</label><input type="password" class="el-key" autocomplete="off" value="${esc(S.providers.elevenlabs?.key || '')}" placeholder="from elevenlabs.io → Developers → API keys"></div>
+        <div class="row"><label>Voice</label><span class="row pv" style="margin:0"><select class="el-voice"><option value="${esc(st.elevenVoice)}">${st.elevenVoice ? 'Loading…' : 'Add your key, then press ⟳'}</option></select><button class="el-load" title="Load my voices">⟳</button></span></div>
+        <div class="row"><label>Model</label><input class="el-model" list="el-models" value="${esc(st.elevenModel)}"><datalist id="el-models"><option value="eleven_multilingual_v2"><option value="eleven_v3"><option value="eleven_flash_v2_5"><option value="eleven_turbo_v2_5"></datalist></div>
+        <p class="hint">The list shows the voices in your ElevenLabs account. To get more, open the <a href="https://elevenlabs.io/app/voice-library" target="_blank" rel="noopener">Voice Library</a>, press <b>Add to my voices</b> on the ones you like, then press ⟳ here. ElevenLabs charges per character read (see your plan). Speed works from 0.7 to 1.2.</p>`
+      : st.ttsEngine === 'piper' ? `<div class="piper-list"><p class="hint">Loading your voices…</p></div>
         <p><button class="pv-import-btn">⬆ Import voice files…</button><input type="file" class="pv-import" multiple accept=".onnx,.json" hidden> <button class="pv-install">Install Piper</button></p>
         <p class="hint">Get a voice: listen to them at <a href="https://rhasspy.github.io/piper-samples/" target="_blank" rel="noopener">rhasspy.github.io/piper-samples</a>, then download both files of the one you like (<code>name.onnx</code> and <code>name.onnx.json</code>) from <a href="https://huggingface.co/rhasspy/piper-voices/tree/main" target="_blank" rel="noopener">huggingface.co/rhasspy/piper-voices</a> and import them both here. There are 100+ voices in 40+ languages, including German. They play offline and cost nothing. Needs the desktop app and Piper (the button installs it with Python's pip).</p>`
       : `<div class="row"><label>Voice</label><select class="tts-voice"><option value="">Default${st.voiceLanguage ? ' for ' + esc(st.voiceLanguage) : ''}</option>${(window.speechSynthesis?.getVoices() || []).map(v => `<option value="${esc(v.name)}" ${v.name === st.ttsVoice ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select></div>
@@ -992,6 +1007,19 @@ function openSettings(tab) {
   on('.tts-try', 'onclick', () => speak('Hello! This is how I will read your answers in Mosaic.'));
   if (settingsTab === 'voice' && st.ttsEngine !== 'piper' && window.speechSynthesis && !speechSynthesis.getVoices().length) speechSynthesis.onvoiceschanged = () => { speechSynthesis.onvoiceschanged = null; if (settingsTab === 'voice' && !$('#modal').hidden) openSettings('voice'); };
   if (sheet.querySelector('.piper-list')) fillPiperList(sheet);
+  const loadEleven = async () => {
+    const sel = sheet.querySelector('.el-voice'); if (!sel) return;
+    try {
+      const { voices } = await (await eleven('/voices')).json();
+      if (!sheet.contains(sel)) return;
+      sel.innerHTML = `<option value="">Pick a voice</option>` + voices.map(v => `<option value="${esc(v.voice_id)}" ${v.voice_id === st.elevenVoice ? 'selected' : ''}>${esc(v.name)}${v.labels?.accent ? ' · ' + esc(v.labels.accent) : ''}${v.category ? ' (' + esc(v.category) + ')' : ''}</option>`).join('');
+    } catch (e) { toast(e.message); }
+  };
+  if (sheet.querySelector('.el-voice') && S.providers.elevenlabs?.key) loadEleven();
+  on('.el-load', 'onclick', loadEleven);
+  on('.el-key', 'onchange', e => { S.providers.elevenlabs = { key: e.target.value.trim() }; save(); loadEleven(); });
+  on('.el-voice', 'onchange', e => { st.elevenVoice = e.target.value; save(); });
+  on('.el-model', 'oninput', e => { st.elevenModel = e.target.value.trim(); save(); });
   on('.pv-install', 'onclick', async e => {
     e.target.disabled = true; e.target.textContent = 'Installing Piper…';
     try { await bridgeFetch('/voices/install'); toast('Piper is installed.'); } catch (err) { toast(err.message); }
