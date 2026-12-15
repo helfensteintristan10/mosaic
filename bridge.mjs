@@ -23,7 +23,7 @@ let TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
 let WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
 let STATIC = null; // the desktop app also serves Mosaic's own files from here
 let COMPUTER = null; // the desktop app's computer control ({ act, end }); the plain bridge has none
-const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js', '/workbench.js': 'workbench.js' };
+const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js', '/workbench.js': 'workbench.js', '/widgets.js': 'widgets.js' };
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css' };
 
 // Model name in Mosaic: "claude", "claude:opus", "codex", "codex:gpt-5", "gemini", "gemini:gemini-2.5-pro".

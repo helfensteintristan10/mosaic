@@ -11,25 +11,29 @@
 <div id="wallpaper"></div>
 <div id="app">
   <aside id="sidebar">
-    <div class="brand"><span class="logo">◆</span> Mosaic</div>
-    <button class="primary" data-act="new-chat">＋ New chat</button>
+    <div class="brand">Mosaic</div>
+    <button class="primary" data-act="new-chat">New chat</button>
     <div class="group-label">Add to canvas</div>
-    <button data-act="new-note">📝 Note</button>
-    <button data-act="new-html">🧩 Live card</button>
-    <button data-act="new-web">🌐 Web page</button>
-    <button data-act="from-plugins">🧰 From plugins</button>
-    <button data-act="ask-all">📣 Ask all chats</button>
-    <button data-act="panel" title="Ctrl+J">💻 Code &amp; 🧊 Blender</button>
+    <button data-act="new-note">Note</button>
+    <button data-act="new-html">Live card</button>
+    <button data-act="new-web">Web page</button>
+    <button data-act="from-plugins">From plugins</button>
+    <button data-act="ask-all">Ask all chats</button>
+    <button data-act="panel" title="Ctrl+J">Code and Blender</button>
+    <div class="group-label">Widgets</div>
+    <button data-act="w-weather">Weather</button>
+    <button data-act="w-clock">Clock</button>
+    <button data-act="w-calendar">Calendar</button>
     <div class="group-label">Quick agents</div>
     <div id="quick-agents"></div>
     <div class="group-label">Agents</div>
     <ul id="agent-list"></ul>
     <div class="group-label">Canvases</div>
     <ul id="canvas-list"></ul>
-    <button data-act="new-canvas">＋ Canvas</button>
+    <button data-act="new-canvas">New canvas</button>
     <div class="spacer"></div>
-    <button data-act="palette" title="Ctrl+K">🔎 Find… <kbd>Ctrl K</kbd></button>
-    <button data-act="settings">⚙️ Settings</button>
+    <button data-act="palette" title="Ctrl+K">Search <kbd>Ctrl K</kbd></button>
+    <button data-act="settings">Settings</button>
   </aside>
   <main id="viewport" tabindex="-1">
     <div id="world">
@@ -41,7 +45,7 @@
     <div id="empty-hint">Right-click the canvas, or press <b>＋ New chat</b>.<br>Add your API keys in <b>Settings → Providers</b> first.</div>
   </main>
   <aside id="panel" hidden aria-label="Code and Blender">
-    <div class="ptabs" role="tablist"><button data-ptab="code" role="tab">💻 Code</button><button data-ptab="blender" role="tab">🧊 Blender</button><span class="spacer"></span><button data-act="panel" aria-label="Close panel" title="Ctrl+J">✕</button></div>
+    <div class="ptabs" role="tablist"><button data-ptab="code" role="tab">Code</button><button data-ptab="blender" role="tab">Blender</button><span class="spacer"></span><button data-act="panel" aria-label="Close panel" title="Ctrl+J">✕</button></div>
     <div class="pbody"></div>
   </aside>
 </div>

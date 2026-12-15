@@ -5,6 +5,7 @@ import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
 import { parseWhen, speakable } from './extras.js';
 import { bridgeComputer, anthropicComputerTurn, openaiComputerTurn, COMPUTER_PROMPT } from './computer-loop.js';
 import { codeBlocks, blenderBlocks, BLENDER_PROMPT } from './workbench.js';
+import { weatherWidget, clockWidget, calendarWidget } from './widgets.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -13,6 +14,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const STORE = 'mosaic.v1';
 
 const THEMES = {
+  classic:  { bg: '#f6f7f9', panel: '#ffffff', card: '#ffffff', text: '#1f2328', muted: '#656d76', border: '#d0d7de', accent: '#0969da' },
   dark:     { bg: '#0f1115', panel: '#171a21', card: '#1c2029', text: '#e6e8ee', muted: '#8a90a0', border: '#2a2f3a', accent: '#7c9cff' },
   light:    { bg: '#f4f5f7', panel: '#ffffff', card: '#ffffff', text: '#1d2129', muted: '#69707d', border: '#dfe2e8', accent: '#3b6cff' },
   midnight: { bg: '#070b1a', panel: '#0d1430', card: '#111a3d', text: '#dfe6ff', muted: '#7d89b8', border: '#1f2b5c', accent: '#8f7cff' },
@@ -30,7 +32,7 @@ function defaults() {
   const c = newCanvas('Main');
   return {
     v: 1,
-    settings: { theme: 'dark', accent: '', wallpaper: '', cardOpacity: 0.95, blur: 0, font: 'Inter', fontSize: 14, radius: 14, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
+    settings: { theme: 'classic', accent: '', wallpaper: '', cardOpacity: 1, blur: 0, font: 'System', fontSize: 14, radius: 8, design: 2, grid: true, compact: false, canvasOnly: false, flowMaxHops: 10, customCss: '', defaultProvider: 'openai', defaultModel: '', confirmDelete: false, sendOnEnter: true,
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
@@ -56,6 +58,7 @@ function load() {
   return defaults();
 }
 let S = load();
+if (S.settings.design !== 2) Object.assign(S.settings, { design: 2, theme: 'classic', accent: '', font: 'System', radius: 8, cardOpacity: 1, blur: 0 });
 // The desktop app opens Mosaic with its built-in bridge key in the address (#bridge=…).
 const bridgeKey = new URLSearchParams(location.hash.slice(1)).get('bridge');
 if (bridgeKey) {
@@ -95,7 +98,7 @@ function providerCfg(id) {
 
 // ---------- appearance ----------
 function applyAppearance() {
-  const st = S.settings, t = THEMES[st.theme] || THEMES.dark, r = document.documentElement.style;
+  const st = S.settings, t = THEMES[st.theme] || THEMES.classic, r = document.documentElement.style;
   for (const [k, v] of Object.entries(t)) r.setProperty('--' + k, v);
   if (st.accent) r.setProperty('--accent', st.accent);
   r.setProperty('--font', FONTS[st.font] || st.font);
@@ -227,7 +230,6 @@ function cardEl(c) {
   el.className = `card type-${c.type}` + (c.id === selected ? ' selected' : '') + (running.has(c.id) ? ' busy' : '');
   el.dataset.id = c.id;
   Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
-  const icon = { chat: '💬', note: '📝', html: '🧩', web: '🌐' }[c.type];
   let extra = '';
   if (c.type === 'chat') {
     extra = `<select class="prov" title="AI provider">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === c.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
@@ -237,7 +239,7 @@ function cardEl(c) {
   } else if (c.type === 'note' || c.type === 'html') {
     extra = `<button class="toggle" title="Edit / view">${c.editing ? '👁' : '✏️'}</button>`;
   }
-  el.innerHTML = `<header><span aria-hidden="true">${icon}</span><span class="title" spellcheck="false">${esc(c.title)}</span>${extra}
+  el.innerHTML = `<header><span class="title" spellcheck="false">${esc(c.title)}</span>${extra}
     <button class="max" title="Focus (F)" aria-label="Focus">${c.id === focusId ? '🗗' : '⤢'}</button>
     <button class="del" title="Delete card" aria-label="Delete card">×</button></header>
     <div class="body"></div><div class="port" title="Drag to another card to connect a flow"></div><div class="resize"></div>`;
@@ -862,7 +864,7 @@ let settingsTab = 'providers';
 function openSettings(tab) {
   if (tab) settingsTab = tab;
   const st = S.settings;
-  const tabs = [['providers', '🔑 Providers'], ['appearance', '🎨 Appearance'], ['skills', '⚡ Skills'], ['plugins', '🧰 Plugins'], ['voice', '🎙 Voice'], ['flows', '🤝 Flows & agents'], ['computer', '🖥 Computer'], ['data', '💾 Data']];
+  const tabs = [['providers', 'Providers'], ['appearance', 'Appearance'], ['skills', 'Skills'], ['plugins', 'Plugins'], ['voice', 'Voice'], ['flows', 'Flows & agents'], ['computer', 'Computer'], ['data', 'Data']];
   let body = '';
   if (settingsTab === 'providers') {
     body = `<p class="hint">Keys stay in this browser (localStorage) and go only to the provider you call. One OpenRouter key alone unlocks hundreds of models (GPT, Claude, Gemini, Grok, Llama, DeepSeek…).</p>
@@ -1273,6 +1275,7 @@ function openPalette() {
     ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['📣 Ask all chats', () => ACTS['ask-all']()], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...S.settings.quickAgents.map(q => [`＋ New ${q.label}`, () => openQuickAgent(q)]),
     ['🤖 Quick agents', () => openSettings('flows')],
+    ['Weather widget', () => ACTS['w-weather']()], ['Clock widget', () => ACTS['w-clock']()], ['Calendar widget', () => ACTS['w-calendar']()],
     ['💻 Code panel', () => showPanel('code')], ['🧊 Blender panel', () => showPanel('blender')], ['▶ Start Blender', () => { showPanel('blender'); blenderStart(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
@@ -1314,6 +1317,9 @@ const ACTS = {
     if (t?.trim()) chats.forEach(c => deliver(c, t.trim(), 0));
   }, palette: openPalette, settings: () => openSettings(),
   panel: () => { S.settings.panel = !S.settings.panel; save(); renderPanel(); },
+  'w-weather': async () => { const city = (await ask('Weather for which city?', ''))?.trim(); if (city) addCard('html', { title: `Weather · ${city}`, code: weatherWidget(city), w: 380, h: 260 }); },
+  'w-clock': async () => { const z = await ask('Time zone (leave empty for your own), e.g. Europe/Zurich or America/New_York', ''); if (z !== null && z !== undefined) addCard('html', { title: z.trim() ? `Clock · ${z.trim()}` : 'Clock', code: clockWidget(z.trim()), w: 300, h: 190 }); },
+  'w-calendar': () => addCard('html', { title: 'Calendar', code: calendarWidget(), w: 320, h: 300 }),
   'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-fit': zoomFit,

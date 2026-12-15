@@ -151,3 +151,12 @@ body.canvas-only #panel { display: none; }
 #panel h4 { margin: 12px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .row.pv { grid-template-columns: 1fr auto; }
 .sheet a { color: var(--accent); }
+
+/* plain look: flat panels, soft shadows, no glow */
+#sidebar, #panel { backdrop-filter: none; }
+.brand { font-size: 15px; letter-spacing: .01em; }
+.card { box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 4px 12px rgba(0,0,0,.05); }
+.card.selected { box-shadow: 0 0 0 1px var(--accent), 0 4px 12px rgba(0,0,0,.08); }
+.popup, #toast div { box-shadow: 0 4px 16px rgba(0,0,0,.12); }
+#modal { background: rgba(0,0,0,.3); }
+.group-label { letter-spacing: .04em; }
