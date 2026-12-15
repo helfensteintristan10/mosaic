@@ -28,3 +28,18 @@ export function speakable(md) {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+// Monthly goals. "2026-12" for the month a date falls in.
+export const monthKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+export function goalsPrompt(goals, month) {
+  const open = goals.filter(g => g.month === month);
+  if (!open.length) return '';
+  const name = new Date(month + '-15').toLocaleDateString('en', { month: 'long', year: 'numeric' });
+  return `The user's goals for ${name}:\n${open.map(g => `- [${g.done ? 'x' : ' '}] ${g.text}`).join('\n')}\nKeep these in mind and help the user reach them when it fits. When you have fully finished one of these goals, write a line "@@goal done: " followed by the goal's exact text, and Mosaic will tick it off.`;
+}
+// Goals an answer says are finished, matched to the open goals' text (case and spaces ignored).
+export function parseGoalsDone(text, goals) {
+  const norm = s => s.toLowerCase().replace(/\s+/g, ' ').trim();
+  const said = [...String(text).matchAll(/^@@goal done:\s*(.+)$/gim)].map(m => norm(m[1]));
+  return goals.filter(g => !g.done && said.includes(norm(g.text)));
+}

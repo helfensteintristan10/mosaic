@@ -4,7 +4,7 @@ import { parseSSE, extractDelta, extractError, buildRequest } from './providers.
 import { md } from './markdown.js';
 import { applyDictionary, cleanupPrompt, transcribeRequest } from './voice.js';
 import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
-import { parseWhen, speakable } from './extras.js';
+import { parseWhen, speakable, monthKey, goalsPrompt, parseGoalsDone } from './extras.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, safeCss, skillsPrompt, parseSkillRequest } from './plugins.js';
 import { fitSize, parseKeys, fromOpenAI, describe, createComputer } from './computer.mjs';
 import { anthropicComputerTurn, openaiComputerTurn, bridgeComputer } from './computer-loop.js';
@@ -272,6 +272,17 @@ for (const bad of ['../x.onnx', 'a/b.onnx', 'x.wav', '.onnx', 'x.onnx.exe', '..o
   assert.equal(saveVoiceFile('v1.onnx.json', Buffer.from('{"language":{"name_english":"German"},"num_speakers":3}'), dir).ready, true);
   assert.deepEqual(listVoices(dir), [{ name: 'v1', language: 'German', speakers: 3, quality: '' }]);
   deleteVoice('v1', dir); assert.deepEqual(listVoices(dir), []);
+}
+
+// Monthly goals
+assert.equal(monthKey(new Date(2026, 0, 31)), '2026-01');
+{
+  const goals = [{ month: '2026-12', text: 'Launch  my Website', done: false }, { month: '2026-12', text: 'Read 2 books', done: true }, { month: '2027-01', text: 'Run 10k', done: false }];
+  const p = goalsPrompt(goals, '2026-12');
+  assert.match(p, /December 2026/); assert.match(p, /- \[ \] Launch  my Website/); assert.match(p, /- \[x\] Read 2 books/); assert.ok(!p.includes('Run 10k'));
+  assert.equal(goalsPrompt(goals, '2026-11'), '');
+  assert.deepEqual(parseGoalsDone('All set!\n@@goal done: launch my website\n@@goal done: Read 2 books\n@@goal done: run 10k ', goals).map(g => g.text), ['Launch  my Website', 'Run 10k']);
+  assert.deepEqual(parseGoalsDone('I will write @@goal done: Launch my Website later', goals), []);
 }
 
 console.log('all tests passed');

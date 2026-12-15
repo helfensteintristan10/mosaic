@@ -1,7 +1,7 @@
 {
   "name": "mosaic",
   "productName": "Mosaic",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Every AI on one canvas: chats, live cards, notes and flows, with your own API keys or your Claude, ChatGPT and Google subscriptions.",
   "author": "Tristan",
   "license": "MIT",

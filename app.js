@@ -2,7 +2,7 @@ import { PROVIDERS, MODEL_HINTS, streamChat, listModels } from './providers.js';
 import { md, esc } from './markdown.js';
 import { startRecording, transcribe, applyDictionary, cleanupPrompt } from './voice.js';
 import { teamPrompt, parseAgentMessages, parseSpawns } from './team.js';
-import { parseWhen, speakable } from './extras.js';
+import { parseWhen, speakable, monthKey, goalsPrompt, parseGoalsDone } from './extras.js';
 import { bridgeComputer, anthropicComputerTurn, openaiComputerTurn, COMPUTER_PROMPT } from './computer-loop.js';
 import { codeBlocks, blenderBlocks, BLENDER_PROMPT } from './workbench.js';
 import { weatherWidget, clockWidget, calendarWidget } from './widgets.js';
@@ -36,7 +36,7 @@ function defaults() {
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
-      ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
+      goalsToAgents: true, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -46,7 +46,7 @@ function defaults() {
       { name: 'eli5', description: 'Explain simply for a beginner', text: 'Explain this simply, as if I were new to the topic:' },
       { name: 'card', description: 'Build a tool or widget the user can pin as a live card', auto: true, text: 'Build this as one self-contained HTML file (inline CSS and JS, no external files) in a single ```html code block, so I can pin it as a live card:' },
     ],
-    plugins: [], scheduled: [],
+    plugins: [], scheduled: [], goals: [], // goals: [{ id, month: '2026-12', text, done }]
     canvases: [c], active: c.id, trash: [],
   };
 }
@@ -479,6 +479,7 @@ async function runTurn(c, hops, replyTo = null) {
     if (hops >= S.settings.flowMaxHops) toast('Skill not loaded: too many steps in a row (limit in Settings → Flows & agents).');
     else deliver(c, `Skill "${wanted}" loaded. Its instructions:\n\n${autoSkills().find(k => k.name === wanted).text}\n\nNow carry on with the request.`, hops + 1);
   } else if (!reply.error && reply.content) { runFlow(c, reply.content, hops); runTeam(c, reply.content, hops); }
+  for (const g of !reply.error && reply.content ? parseGoalsDone(reply.content, S.goals) : []) { g.done = true; save(); toast(`Goal done: ${g.text}`); }
   // A task's result goes back to the agent that asked for it.
   const asker = replyTo && findCard(replyTo)[0];
   if (asker) deliver(asker, `Result of your task from "${c.title}":\n\n${reply.error ? '(it failed: ' + reply.error + ')' : reply.content}`, hops + 1);
@@ -515,7 +516,7 @@ function teamPeers(c) {
 function systemFor(c) {
   const peers = teamPeers(c);
   const team = S.settings.agentsTalk ? teamPrompt(c.title, peers.map(p => ({ title: p.title, label: (providerCfg(p.provider)?.label || p.provider) + (p.model ? ', ' + p.model : '') }))) : '';
-  return [c.system, team, skillsPrompt(autoSkills()), usesComputer(c) && COMPUTER_PROMPT, c.blender && BLENDER_PROMPT].filter(Boolean).join('\n\n');
+  return [c.system, team, skillsPrompt(autoSkills()), usesComputer(c) && COMPUTER_PROMPT, c.blender && BLENDER_PROMPT, S.settings.goalsToAgents && goalsPrompt(S.goals, monthKey())].filter(Boolean).join('\n\n');
 }
 
 // ---------- skills & plugins ----------
@@ -627,6 +628,42 @@ async function fillPiperList(sheet) {
     try { await bridgeFetch('/voices/delete', { name: b.dataset.name }); if (st.piperVoice === b.dataset.name) { st.piperVoice = ''; save(); } } catch (err) { toast(err.message); }
     fillPiperList(sheet);
   };
+}
+
+// ---------- monthly goals ----------
+let goalsMonth = monthKey();
+function openGoals(month = goalsMonth) {
+  goalsMonth = month;
+  const [y, m] = month.split('-').map(Number), shift = n => monthKey(new Date(y, m - 1 + n, 1));
+  const list = S.goals.filter(g => g.month === month);
+  const sheet = openModal(`<h2>Monthly goals</h2>
+    <div class="prow"><button class="g-prev" aria-label="Previous month">‹</button><b style="flex:1;text-align:center">${new Date(y, m - 1, 1).toLocaleDateString([], { month: 'long', year: 'numeric' })}</b><button class="g-next" aria-label="Next month">›</button></div>
+    ${list.length ? list.map(g => `<div class="row pv" data-g="${g.id}"><label><input type="checkbox" class="g-done" ${g.done ? 'checked' : ''}> <span style="${g.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(g.text)}</span></label>
+      <span>${g.done ? '' : '<button class="g-work">Work on it</button>'}<button class="g-del" aria-label="Delete goal">✕</button></span></div>`).join('') : '<p class="hint">No goals for this month yet.</p>'}
+    <form class="g-add prow"><input placeholder="New goal, e.g. Launch my website" aria-label="New goal" style="flex:1"><button class="primary">Add</button></form>
+    <div class="row"><label>Agents can read this month's goals</label><input type="checkbox" class="g-agents" ${S.settings.goalsToAgents ? 'checked' : ''}></div>
+    <p class="hint">Every chat sees this month's goals and helps with them when it fits. <b>Work on it</b> gives a goal to a chat as a task: it makes a plan and does what it can right away (with its tools, Blender or computer control, if you turned those on for it). When an agent finishes a goal, it ticks it off here.</p>
+    <p><button class="close">Close</button></p>`);
+  const again = () => openGoals(month);
+  sheet.querySelector('.g-prev').onclick = () => openGoals(shift(-1));
+  sheet.querySelector('.g-next').onclick = () => openGoals(shift(1));
+  sheet.querySelector('.close').onclick = closeModal;
+  sheet.querySelector('.g-agents').onchange = e => { S.settings.goalsToAgents = e.target.checked; save(); };
+  sheet.querySelector('.g-add').onsubmit = e => { e.preventDefault(); const t = e.target.querySelector('input').value.trim(); if (t) { S.goals.push({ id: uid(), month, text: t, done: false }); save(); again(); } };
+  sheet.querySelector('.g-add input').focus();
+  sheet.onclick = e => {
+    const id = e.target.closest('[data-g]')?.dataset.g, g = S.goals.find(x => x.id === id);
+    if (!g) return;
+    if (e.target.matches('.g-del')) { S.goals = S.goals.filter(x => x !== g); save(); again(); }
+    if (e.target.matches('.g-work')) { closeModal(); workOnGoal(g); }
+  };
+  sheet.onchange = e => { const g = S.goals.find(x => x.id === e.target.closest('[data-g]')?.dataset.g); if (g && e.target.matches('.g-done')) { g.done = e.target.checked; save(); again(); } };
+}
+// The selected chat takes the goal; with none selected, a new chat named after the goal does.
+function workOnGoal(g) {
+  let c = findCard(selected)[0];
+  if (c?.type !== 'chat') c = addCard('chat', { title: `Goal: ${g.text.slice(0, 40)}` });
+  sendChat(c, `Help me reach this month's goal: "${g.text}".\nMake a short plan, then do every part you can do right now yourself. Tell me what I need to do for the rest. When the goal is completely done, write "@@goal done: ${g.text}".`);
 }
 
 // ---------- send later ----------
@@ -1275,7 +1312,7 @@ function openPalette() {
     ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['📣 Ask all chats', () => ACTS['ask-all']()], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...S.settings.quickAgents.map(q => [`＋ New ${q.label}`, () => openQuickAgent(q)]),
     ['🤖 Quick agents', () => openSettings('flows')],
-    ['Weather widget', () => ACTS['w-weather']()], ['Clock widget', () => ACTS['w-clock']()], ['Calendar widget', () => ACTS['w-calendar']()],
+    ['Monthly goals', () => openGoals()], ['Weather widget', () => ACTS['w-weather']()], ['Clock widget', () => ACTS['w-clock']()], ['Calendar widget', () => ACTS['w-calendar']()],
     ['💻 Code panel', () => showPanel('code')], ['🧊 Blender panel', () => showPanel('blender')], ['▶ Start Blender', () => { showPanel('blender'); blenderStart(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
@@ -1319,6 +1356,7 @@ const ACTS = {
   panel: () => { S.settings.panel = !S.settings.panel; save(); renderPanel(); },
   'w-weather': async () => { const city = (await ask('Weather for which city?', ''))?.trim(); if (city) addCard('html', { title: `Weather · ${city}`, code: weatherWidget(city), w: 380, h: 260 }); },
   'w-clock': async () => { const z = await ask('Time zone (leave empty for your own), e.g. Europe/Zurich or America/New_York', ''); if (z !== null && z !== undefined) addCard('html', { title: z.trim() ? `Clock · ${z.trim()}` : 'Clock', code: clockWidget(z.trim()), w: 300, h: 190 }); },
+  goals: () => openGoals(),
   'w-calendar': () => addCard('html', { title: 'Calendar', code: calendarWidget(), w: 320, h: 300 }),
   'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
   'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
