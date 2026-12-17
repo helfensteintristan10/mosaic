@@ -19,12 +19,14 @@ const hit = (w, kw) => kw.length >= 4 ? w.startsWith(kw) : w === kw;
 
 // The text a card is about, most telling parts weighted most: [text, weight].
 export function cardText(c) {
-  const recent = (c.messages || []).slice(-6).map(m => m.content || '').join(' ').slice(-3000);
-  const langs = [...String(recent + (c.code || '')).matchAll(/```(\w+)/g)].map(m => m[1]).join(' ');
+  // What you ask a chat says more about its topic than what the AI happens to answer.
+  const msgs = (c.messages || []).slice(-8), said = role => msgs.filter(m => m.role === role).map(m => String(m.content || '')).join(' ').slice(-3000);
+  const answers = said('assistant');
+  const langs = [...String(answers + (c.code || '')).matchAll(/```(\w+)/g)].map(m => m[1]).join(' ');
   return [
-    [c.title, 3], [c.system, 2], [recent, 1], [c.text, 1], [c.url, 2],
+    [c.title, 3], [c.system, 2], [said('user'), 1.5], [answers, 0.5], [c.text, 1], [c.url, 2],
     [c.type === 'html' ? (c.code || '').slice(0, 1500) : '', 0.3],
-    [langs && langs.split(' ').filter(l => l !== 'blender').length ? 'code ' + langs : '', 2],
+    [langs && langs.split(' ').filter(l => l !== 'blender').length ? 'code ' + langs : '', 1.5],
     [c.blender ? 'blender 3d' : '', 3],
   ].filter(([t]) => t);
 }

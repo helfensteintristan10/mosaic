@@ -193,7 +193,7 @@ function render() {
   for (const c of cards) {
     const el = keep.get(c.id);
     if (!el) { (c.id === focusId ? layer : host).append(cardEl(c)); continue; }
-    Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
+    Object.assign(el.style, { transform: at(c), width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
     el.classList.toggle('selected', c.id === selected);
   }
   restoreCardState(state);
@@ -280,7 +280,7 @@ function cardEl(c) {
   const el = document.createElement('div');
   el.className = `card type-${c.type}` + (c.id === selected ? ' selected' : '') + (running.has(c.id) ? ' busy' : '');
   el.dataset.id = c.id;
-  Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
+  Object.assign(el.style, { transform: at(c), width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
   el._sig = cardSig(c); el._card = c;
   let extra = '';
   if (c.type === 'chat') {
@@ -382,13 +382,13 @@ function bindCard(el, c) {
   const h = el.querySelector('header'), title = el.querySelector('.title');
   el.addEventListener('pointerdown', () => { select(c.id); toFront(c, el); });
   title.ondblclick = e => { e.stopPropagation(); title.contentEditable = 'true'; title.focus(); document.getSelection().selectAllChildren(title); };
-  title.onblur = () => { title.contentEditable = 'false'; c.title = title.textContent.trim() || c.title; save(); renderAgents(); };
+  title.onblur = () => { title.contentEditable = 'false'; c.title = title.textContent.trim() || c.title; save(); renderAgents(); drawArrows(); };
   title.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); title.blur(); } };
   h.ondblclick = e => { if (e.target === h) toggleFocus(c.id); };
   h.addEventListener('pointerdown', e => {
     if (e.target.closest('button,select,input') || title.isContentEditable || c.id === focusId) return;
     el.classList.add('moving');
-    dragPointer(e, (dx, dy) => { c.x += dx; c.y += dy; el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; arrowsSoon(); }, () => el.classList.remove('moving'));
+    dragPointer(e, (dx, dy) => { c.x += dx; c.y += dy; el.style.transform = at(c); arrowsSoon(); }, () => { el.classList.remove('moving'); c.x = Math.round(c.x); c.y = Math.round(c.y); el.style.transform = at(c); });
   });
   // Resize from the right, bottom or left edge, or a bottom corner.
   $$('.rs', el).forEach(r => r.addEventListener('pointerdown', e => {
@@ -400,7 +400,7 @@ function bindCard(el, c) {
       if (d.includes('s')) h += dy;
       if (d.includes('w')) { w -= dx; const nw = Math.max(MIN_W, w); c.x += c.w - nw; c.w = nw; }
       c.w = Math.max(MIN_W, w); c.h = Math.max(MIN_H, h);
-      Object.assign(el.style, { left: c.x + 'px', width: c.w + 'px', height: c.h + 'px' });
+      Object.assign(el.style, { transform: at(c), width: c.w + 'px', height: c.h + 'px' });
       arrowsSoon();
     });
   }));
@@ -873,22 +873,40 @@ function runFlow(from, text, hops) {
 // ---------- arrows ----------
 function anchor(c, side) { return side === 'out' ? { x: c.x + c.w, y: c.y + c.h / 2 } : { x: c.x, y: c.y + c.h / 2 }; }
 function curve(a, b) { const d = Math.max(60, Math.abs(b.x - a.x) / 2); return `M${a.x},${a.y} C${a.x + d},${a.y} ${b.x - d},${b.y} ${b.x},${b.y}`; }
+// Each arrow is its own small drawing, so moving one card repaints only the arrows touching it.
+const SVG = 'http://www.w3.org/2000/svg';
+function placeArrow(el, a, b) {
+  const d = Math.max(60, Math.abs(b.x - a.x) / 2), pad = 12;
+  const x0 = Math.min(a.x, b.x - d) - pad, y0 = Math.min(a.y, b.y) - pad, x1 = Math.max(a.x + d, b.x) + pad, y1 = Math.max(a.y, b.y) + pad;
+  const key = `${a.x},${a.y},${b.x},${b.y}`;
+  if (el._key === key) return;
+  el._key = key;
+  Object.assign(el.style, { transform: `translate(${x0}px, ${y0}px)`, width: x1 - x0 + 'px', height: y1 - y0 + 'px' });
+  el.firstChild.setAttribute('d', curve({ x: a.x - x0, y: a.y - y0 }, { x: b.x - x0, y: b.y - y0 }));
+}
 function drawArrows() {
-  const g = $('#arrow-paths'), cv = canvas(); g.innerHTML = '';
-  cv.arrows = cv.arrows.filter(a => cv.cards.some(k => k.id === a.from) && cv.cards.some(k => k.id === a.to));
-  for (const a of cv.arrows) {
-    const f = cv.cards.find(k => k.id === a.from), t = cv.cards.find(k => k.id === a.to);
-    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    p.setAttribute('d', curve(anchor(f, 'out'), anchor(t, 'in')));
-    const tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-    tip.textContent = `${f.title} → ${t.title}${a.label ? ` (${a.label})` : ''}. Click to edit or remove.`;
-    p.append(tip);
-    p.onclick = e => openMenu(e.clientX, e.clientY, [
-      ['✏️ Instruction for the next step…', async () => { const l = await ask('Text added before the hand-off (e.g. "Review this:")', a.label || ''); if (l !== null) { a.label = l.trim(); save(); drawArrows(); } }],
-      ['🗑 Remove arrow', () => { cv.arrows = cv.arrows.filter(x => x !== a); save(); drawArrows(); }],
-    ]);
-    g.append(p);
+  const g = $('#arrow-list'), cv = canvas(), byId = new Map(cv.cards.map(k => [k.id, k]));
+  cv.arrows = cv.arrows.filter(a => byId.has(a.from) && byId.has(a.to));
+  const tipOf = a => `${byId.get(a.from).title} → ${byId.get(a.to).title}${a.label ? ` (${a.label})` : ''}. Click to edit or remove.`;
+  const same = g.children.length === cv.arrows.length && cv.arrows.every((a, i) => g.children[i]._a === a);
+  if (!same) {
+    g.innerHTML = '';
+    for (const a of cv.arrows) {
+      const el = document.createElementNS(SVG, 'svg'), p = document.createElementNS(SVG, 'path'), tip = document.createElementNS(SVG, 'title');
+      el.setAttribute('class', 'arrow'); el._a = a;
+      p.append(tip); el.append(p);
+      p.onclick = e => openMenu(e.clientX, e.clientY, [
+        ['✏️ Instruction for the next step…', async () => { const l = await ask('Text added before the hand-off (e.g. "Review this:")', a.label || ''); if (l !== null) { a.label = l.trim(); save(); drawArrows(); } }],
+        ['🗑 Remove arrow', () => { cv.arrows = cv.arrows.filter(x => x !== a); save(); drawArrows(); }],
+      ]);
+      g.append(el);
+    }
   }
+  cv.arrows.forEach((a, i) => {
+    const el = g.children[i], t = tipOf(a);
+    placeArrow(el, anchor(byId.get(a.from), 'out'), anchor(byId.get(a.to), 'in'));
+    if (el._tip !== t) { el._tip = t; el.firstChild.firstChild.textContent = t; }
+  });
 }
 function startConnect(e, from) {
   e.stopPropagation(); e.preventDefault();
@@ -956,6 +974,7 @@ function select(id) {
 function toggleFocus(id) { focusId = focusId === id ? null : id; render(); }
 
 const MIN_W = 220, MIN_H = 120;
+const at = c => `translate(${c.x}px, ${c.y}px)`;
 // One update per frame, however fast the pointer moves. While dragging, pages inside cards
 // can't swallow the pointer (that made drags stick when passing over a web or live card).
 function dragPointer(e, onMove, onEnd) {
@@ -1493,7 +1512,7 @@ function moveCards(targets, done, ms = 420) {
     const k = ms ? Math.min(1, (now - t0) / ms) : 1, e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
     for (const m of cs) {
       m.c.x = Math.round(m.x0 + (m.x - m.x0) * e); m.c.y = Math.round(m.y0 + (m.y - m.y0) * e);
-      const el = cardDom(m.c.id); if (el) { el.style.left = m.c.x + 'px'; el.style.top = m.c.y + 'px'; }
+      const el = cardDom(m.c.id); if (el) el.style.transform = at(m.c);
     }
     drawArrows();
     if (k < 1) requestAnimationFrame(step); else { save(); done?.(); }

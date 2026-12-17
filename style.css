@@ -43,8 +43,8 @@ body.canvas-only #sidebar { display: none; }
 body.grid #viewport { background-image: radial-gradient(color-mix(in srgb, var(--text) 14%, transparent) 1px, transparent 1px); background-size: calc(24px * var(--z, 1)) calc(24px * var(--z, 1)); background-position: var(--gx, 0) var(--gy, 0); }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 #arrows { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-#arrows path { fill: none; stroke: var(--accent); stroke-width: 2.5; marker-end: url(#head); pointer-events: stroke; cursor: pointer; }
-#arrows path:hover { stroke-width: 5; }
+#arrows path, .arrow path { fill: none; stroke: var(--accent); stroke-width: 2.5; marker-end: url(#head); pointer-events: stroke; cursor: pointer; }
+.arrow path:hover { stroke-width: 5; }
 #arrows marker path { fill: var(--accent); stroke: none; }
 #arrow-temp { stroke-dasharray: 6 5; pointer-events: none !important; }
 #empty-hint[hidden] { display: none; }
@@ -52,7 +52,7 @@ body.grid #viewport { background-image: radial-gradient(color-mix(in srgb, var(-
 #zoom-ctl { position: absolute; right: 14px; bottom: 14px; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 #zoom-label { min-width: 48px; text-align: center; font-size: 12px; color: var(--muted); }
 
-.card { position: absolute; display: flex; flex-direction: column; min-width: 220px; min-height: 120px; background: color-mix(in srgb, var(--card) calc(var(--card-alpha) * 100%), transparent); backdrop-filter: blur(var(--blur)); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0,0,0,.25); cursor: default; }
+.card { position: absolute; left: 0; top: 0; contain: layout style; display: flex; flex-direction: column; min-width: 220px; min-height: 120px; background: color-mix(in srgb, var(--card) calc(var(--card-alpha) * 100%), transparent); backdrop-filter: blur(var(--blur)); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0,0,0,.25); cursor: default; }
 .card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent), 0 10px 30px rgba(0,0,0,.3); }
 .card.busy header .title::after { content: ' ●'; color: var(--accent); animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: .2; } }
@@ -73,7 +73,7 @@ body.compact .card header { padding: 2px 6px 2px 10px; }
 .card:hover .rs-se { opacity: .8; }
 #focus-layer:empty { display: none; }
 #focus-layer { position: absolute; inset: 12px; z-index: 5; }
-#focus-layer .card { position: absolute; left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; }
+#focus-layer .card { position: absolute; left: 0; top: 0; transform: none !important; width: 100% !important; height: 100% !important; }
 #focus-layer .card .rs, #focus-layer .card .port { display: none; }
 
 .msgs { flex: 1; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -213,3 +213,5 @@ body.dragging iframe { pointer-events: none; } /* pages in cards must not swallo
 #sidebar { overflow-y: auto; overscroll-behavior: contain; }
 #sidebar > * { flex-shrink: 0; }
 #sidebar .spacer { flex-shrink: 1; }
+#arrow-list { position: absolute; left: 0; top: 0; }
+.arrow { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
