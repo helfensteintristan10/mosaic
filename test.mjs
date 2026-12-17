@@ -11,7 +11,9 @@ import { anthropicComputerTurn, openaiComputerTurn, bridgeComputer } from './com
 import { callTool, TOOL } from './computer-mcp.mjs';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 import { codeBlocks, blenderBlocks, toolUseText } from './workbench.js';
+import { readFileSync } from 'node:fs';
 import { voiceFile, listVoices, saveVoiceFile, deleteVoice } from './voices.mjs';
+import { groupCards, topicOf, layoutGroups } from './organize.js';
 import { findBlender, installCommand, blenderCall } from './blender.mjs';
 
 // SSE: complete lines become payloads, the partial tail is kept
@@ -283,6 +285,65 @@ assert.equal(monthKey(new Date(2026, 0, 31)), '2026-01');
   assert.equal(goalsPrompt(goals, '2026-11'), '');
   assert.deepEqual(parseGoalsDone('All set!\n@@goal done: launch my website\n@@goal done: Read 2 books\n@@goal done: run 10k ', goals).map(g => g.text), ['Launch  my Website', 'Run 10k']);
   assert.deepEqual(parseGoalsDone('I will write @@goal done: Launch my Website later', goals), []);
+}
+
+// Organize: known topics, unknown topics by shared words, arrows pull loose cards along, layout doesn't overlap
+{
+  const chat = (id, title, sys, msgs = [], extra = {}) => ({ id, type: 'chat', title, system: sys, messages: msgs.map((m, i) => ({ role: i % 2 ? 'assistant' : 'user', content: m })), w: 440, h: 560, x: 0, y: 0, ...extra });
+  const cards = [
+    chat('a', 'Claude Code', '', ['Fix the login bug in auth.js', '```js\nfunction login(){}\n```']),
+    chat('b', 'GPT-6.3 Astra', '', ['Write unit tests for the API endpoint']),
+    chat('d', 'Designer', 'You are a UI designer', ['Make a color palette and logo']),
+    chat('e', 'Chat 5', '', ['Wähle Schriften und ein Layout für die Startseite']),
+    chat('f', 'Artist', '', ['make a tree'], { blender: true }),
+    chat('g', 'Chat 7', '', ['Rezept für Lasagne mit Spinat und Ricotta']),
+    chat('h', 'Chat 8', '', ['Lasagne ohne Fleisch mit Ricotta']),
+    chat('i', 'Chat 9', '', ['hi']),
+    chat('j', 'Chat 10', '', ['ok']),
+    { id: 'w', type: 'html', title: 'Weather · Zurich', code: '', w: 380, h: 260 },
+  ];
+  assert.equal(topicOf(cards[0]), 'Code'); assert.equal(topicOf(cards[3]), 'Design'); assert.equal(topicOf(cards[4]), '3D'); assert.equal(topicOf(cards[7]), null);
+  const g = Object.fromEntries(groupCards(cards, [{ from: 'i', to: 'a' }]).map(x => [x.name, x.ids.join(',')]));
+  assert.deepEqual(g, { Code: 'a,b,i', Design: 'd,e', Lasagne: 'g,h', '3D': 'f', Widgets: 'w', Other: 'j' });
+  assert.equal(groupCards(cards).at(-1).name, 'Other');
+  const { positions, labels } = layoutGroups(groupCards(cards), cards, { x: 100, y: 50 });
+  assert.equal(positions.size, cards.length); assert.equal(labels.length, 6);
+  const boxes = cards.map(c => ({ ...positions.get(c.id), w: c.w, h: c.h }));
+  for (const a of boxes) for (const b of boxes) if (a !== b) assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, 'cards overlap');
+  assert.ok(boxes.every(b => b.x >= 100 && b.y >= 50));
+}
+
+// The desktop app only serves files it knows: every module the app imports must be listed and packaged.
+{
+  const bridge = readFileSync('bridge.mjs', 'utf8'), files = JSON.parse(readFileSync('package.json', 'utf8')).build.files;
+  const seen = new Set(), todo = ['app.js'];
+  while (todo.length) { const f = todo.pop(); if (seen.has(f)) continue; seen.add(f); for (const m of readFileSync(f, 'utf8').matchAll(/from '\.\/([\w.-]+)'/g)) todo.push(m[1]); }
+  for (const f of seen) { assert.ok(bridge.includes(`'/${f}'`), `${f} is not served by the bridge`); assert.ok(files.includes(f), `${f} is not packaged`); }
+}
+// Organize: known topics, any other shared topic, arrows, widgets, and a layout without overlaps
+{
+  const chat = (id, title, said, extra = {}) => ({ id, type: 'chat', title, system: '', messages: [{ role: 'user', content: said }], w: 440, h: 560, ...extra });
+  const cards = [
+    chat('a', 'Claude Code', 'Fix the login bug in auth.js'), chat('b', 'GPT-6.3 Astra', 'Write unit tests for the API endpoint'), chat('c', 'Coder 3', 'refactor the backend server'),
+    chat('d', 'Designer', 'Make a color palette and a logo'), chat('e', 'Chat 5', 'pick fonts and a layout for the landing page mockup'),
+    chat('f', 'Chat 6', 'make a low poly tree', { blender: true }),
+    chat('g', 'Chat 7', 'Rezept für Lasagne mit Spinat und Ricotta'), chat('h', 'Chat 8', 'Lasagne ohne Fleisch mit Ricotta'),
+    chat('i', 'Chat 9', 'hi'), chat('j', 'Chat 10', 'hello there'),
+    { id: 'w', type: 'html', title: 'My thing', code: '<b>hi</b>', widget: true, w: 380, h: 260 },
+    { id: 'n', type: 'note', title: 'Note 1', text: 'blog article draft about our launch story', w: 340, h: 320 },
+  ];
+  const g = Object.fromEntries(groupCards(cards, [{ from: 'i', to: 'a' }]).map(x => [x.name, x.ids.sort().join('')]));
+  assert.deepEqual(g, { Code: 'abci', Design: 'de', Lasagne: 'gh', '3D': 'f', Widgets: 'w', Writing: 'n', Other: 'j' });
+  assert.equal(topicOf(chat('x', 'Schreiber', 'Schreib mir einen Brief an meine Oma')), 'Writing');
+  const { positions, labels } = layoutGroups(groupCards(cards), cards, { x: 100, y: 50 });
+  assert.equal(positions.size, cards.length);
+  const box = id => { const c = cards.find(k => k.id === id), p = positions.get(id); return [p.x, p.y, p.x + c.w, p.y + c.h]; };
+  for (const a of cards) for (const b of cards) if (a !== b) {
+    const [ax, ay, ax2, ay2] = box(a.id), [bx, by, bx2, by2] = box(b.id);
+    assert.ok(ax2 <= bx || bx2 <= ax || ay2 <= by || by2 <= ay, `${a.id} overlaps ${b.id}`);
+  }
+  assert.ok(labels.every(l => l.y >= 50 && l.x >= 100));
+  assert.deepEqual(groupCards([]), []);
 }
 
 console.log('all tests passed');

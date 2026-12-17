@@ -15,7 +15,6 @@
     <button class="primary" data-act="new-chat">New chat</button>
     <div class="group-label">Add to canvas</div>
     <button data-act="new-note">Note</button>
-    <button data-act="new-html">Live card</button>
     <button data-act="new-web">Web page</button>
     <button data-act="from-plugins">From plugins</button>
     <button data-act="ask-all">Ask all chats</button>
@@ -25,6 +24,11 @@
     <button data-act="w-weather">Weather</button>
     <button data-act="w-clock">Clock</button>
     <button data-act="w-calendar">Calendar</button>
+    <button data-act="w-timer">Focus timer</button>
+    <button data-act="w-checklist">Checklist</button>
+    <button data-act="w-empty">Empty live card</button>
+    <div id="my-widgets"></div>
+    <button data-act="w-design">＋ Design your own</button>
     <div class="group-label">Quick agents</div>
     <div id="quick-agents"></div>
     <div class="group-label">Agents</div>
@@ -39,10 +43,11 @@
   <main id="viewport" tabindex="-1">
     <div id="world">
       <svg id="arrows" width="1" height="1"><defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs><g id="arrow-paths"></g><path id="arrow-temp" d=""/></svg>
+      <div id="group-labels"></div>
       <div id="cards"></div>
     </div>
     <div id="focus-layer"></div>
-    <div id="zoom-ctl"><button data-act="zoom-out">−</button><span id="zoom-label">100%</span><button data-act="zoom-in">＋</button><button data-act="zoom-fit" title="Fit all">⤢</button></div>
+    <div id="zoom-ctl"><button data-act="zoom-out">−</button><span id="zoom-label">100%</span><button data-act="zoom-in">＋</button><button data-act="zoom-fit" title="Fit all">⤢</button><button data-act="organize" class="organize" title="Organize: sort the cards into groups by topic">Organize</button></div>
     <div id="empty-hint">Right-click the canvas, or press <b>＋ New chat</b>.<br>Add your API keys in <b>Settings → Providers</b> first.</div>
   </main>
   <aside id="panel" hidden aria-label="Code and Blender">

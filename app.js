@@ -6,6 +6,8 @@ import { parseWhen, speakable, monthKey, goalsPrompt, parseGoalsDone } from './e
 import { bridgeComputer, anthropicComputerTurn, openaiComputerTurn, COMPUTER_PROMPT } from './computer-loop.js';
 import { codeBlocks, blenderBlocks, BLENDER_PROMPT } from './workbench.js';
 import { weatherWidget, clockWidget, calendarWidget } from './widgets.js';
+import { groupCards, layoutGroups } from './organize.js';
+import { SOUNDS, playKey } from './sounds.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -36,7 +38,7 @@ function defaults() {
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
-      goalsToAgents: true, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
+      goalsToAgents: true, typingSound: 'off', typingVolume: 0.5, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -46,7 +48,7 @@ function defaults() {
       { name: 'eli5', description: 'Explain simply for a beginner', text: 'Explain this simply, as if I were new to the topic:' },
       { name: 'card', description: 'Build a tool or widget the user can pin as a live card', auto: true, text: 'Build this as one self-contained HTML file (inline CSS and JS, no external files) in a single ```html code block, so I can pin it as a live card:' },
     ],
-    plugins: [], scheduled: [], goals: [], // goals: [{ id, month: '2026-12', text, done }]
+    plugins: [], scheduled: [], goals: [], widgets: [], // widgets: your own designs [{ id, name, html }] // goals: [{ id, month: '2026-12', text, done }]
     canvases: [c], active: c.id, trash: [],
   };
 }
@@ -136,21 +138,42 @@ function toWorld(sx, sy) {
 }
 function zoomAt(f, sx, sy) {
   const v = canvas().view, r = vp.getBoundingClientRect();
-  const nz = Math.min(3, Math.max(0.15, v.z * f));
+  const nz = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v.z * f));
   const px = sx - r.left, py = sy - r.top;
   v.x = px - (px - v.x) * (nz / v.z); v.y = py - (py - v.y) * (nz / v.z); v.z = nz;
   applyView(); save();
 }
+const ZOOM_MIN = 0.05, ZOOM_MAX = 3;
 function zoomFit() {
-  const cs = canvas().cards, v = canvas().view;
-  if (!cs.length) { Object.assign(v, { x: 40, y: 40, z: 1 }); return applyView(); }
-  const minX = Math.min(...cs.map(c => c.x)), minY = Math.min(...cs.map(c => c.y));
+  const cs = canvas().cards;
+  if (!cs.length) return animateView({ x: 40, y: 40, z: 1 });
+  const ls = canvas().labels || [];
+  const minX = Math.min(...cs.map(c => c.x)), minY = Math.min(...cs.map(c => c.y), ...ls.map(l => l.y));
   const maxX = Math.max(...cs.map(c => c.x + c.w)), maxY = Math.max(...cs.map(c => c.y + c.h));
   const r = vp.getBoundingClientRect();
-  v.z = Math.min(1.5, Math.max(0.15, Math.min((r.width - 80) / (maxX - minX), (r.height - 80) / (maxY - minY))));
-  v.x = 40 - minX * v.z + ((r.width - 80) - (maxX - minX) * v.z) / 2;
-  v.y = 40 - minY * v.z + ((r.height - 80) - (maxY - minY) * v.z) / 2;
-  applyView(); save();
+  const z = Math.min(1.5, Math.max(ZOOM_MIN, Math.min((r.width - 80) / (maxX - minX), (r.height - 80) / (maxY - minY))));
+  animateView({ z, x: 40 - minX * z + ((r.width - 80) - (maxX - minX) * z) / 2, y: 40 - minY * z + ((r.height - 80) - (maxY - minY) * z) / 2 });
+}
+// Glide to a view instead of jumping (zoom buttons, fit, organize). Respects "reduce motion".
+let viewAnim = 0;
+const stopViewAnim = () => { cancelAnimationFrame(viewAnim); viewAnim = 0; };
+function animateView(to, ms = 280) {
+  stopViewAnim();
+  const v = canvas().view, from = { ...v }, t0 = performance.now();
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) ms = 0;
+  const step = now => {
+    const k = ms ? Math.min(1, (now - t0) / ms) : 1, e = 1 - Math.pow(1 - k, 3);
+    // zoom moves on a log scale so it feels even at every level
+    v.z = from.z * Math.pow(to.z / from.z, e); v.x = from.x + (to.x - from.x) * e; v.y = from.y + (to.y - from.y) * e;
+    applyView();
+    if (k < 1) viewAnim = requestAnimationFrame(step); else { viewAnim = 0; save(); }
+  };
+  viewAnim = requestAnimationFrame(step);
+}
+function zoomBy(f) {
+  const v = canvas().view, r = vp.getBoundingClientRect(), px = r.width / 2, py = r.height / 2;
+  const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v.z * f));
+  animateView({ z, x: px - (px - v.x) * (z / v.z), y: py - (py - v.y) * (z / v.z) }, 180);
 }
 
 // ---------- rendering ----------
@@ -158,12 +181,40 @@ function render() {
   renderPanel();
   renderCanvasList();
   renderQuickAgents();
+  renderMyWidgets();
   renderAgents();
   applyView();
-  const host = $('#cards'); host.innerHTML = ''; $('#focus-layer').innerHTML = '';
-  for (const c of canvas().cards) (c.id === focusId ? $('#focus-layer') : host).append(cardEl(c));
-  $('#empty-hint').hidden = canvas().cards.length > 0;
+  const host = $('#cards'), layer = $('#focus-layer'), cards = canvas().cards, keep = new Map(), state = cardState();
+  // Live cards and web pages whose content is unchanged stay in place, so they don't reload.
+  for (const el of [...host.children, ...layer.children]) {
+    const c = cards.find(k => k.id === el.dataset.id);
+    if (c && el._sig && el._sig === cardSig(c) && el.parentNode === (c.id === focusId ? layer : host)) keep.set(c.id, el); else el.remove();
+  }
+  for (const c of cards) {
+    const el = keep.get(c.id);
+    if (!el) { (c.id === focusId ? layer : host).append(cardEl(c)); continue; }
+    Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
+    el.classList.toggle('selected', c.id === selected);
+  }
+  restoreCardState(state);
+  renderLabels();
+  $('#empty-hint').hidden = cards.length > 0;
   drawArrows();
+}
+const cardSig = c => (c.type === 'html' || c.type === 'web') ? JSON.stringify([c.code, c.url, c.editing, c.title, c.id === focusId]) : null;
+// What the person was doing in the cards (typing, scroll position), so a redraw doesn't lose it.
+function cardState() {
+  const a = document.activeElement, id = a?.closest?.('.card')?.dataset.id;
+  const scroll = new Map($$('.card .msgs').map(b => [b.closest('.card').dataset.id, [b.scrollTop, b.scrollHeight - b.scrollTop - b.clientHeight < 40]]));
+  return { id, cls: id && a.matches('textarea, input') && a.className, sel: id && a.matches('textarea, input') ? [a.selectionStart, a.selectionEnd] : null, scroll };
+}
+function restoreCardState({ id, cls, sel, scroll }) {
+  for (const [cid, [top, atBottom]] of scroll) { const b = cardDom(cid)?.querySelector('.msgs'); if (b) b.scrollTop = atBottom ? b.scrollHeight : top; }
+  const f = id && cls && cardDom(id)?.querySelector('.' + cls.trim().split(/\s+/)[0]);
+  if (f && document.activeElement !== f) { f.focus({ preventScroll: true }); try { if (sel) f.setSelectionRange(...sel); } catch {} }
+}
+function renderLabels() {
+  $('#group-labels').innerHTML = (canvas().labels || []).map(l => `<div class="group-tag" style="left:${l.x}px;top:${l.y}px">${esc(l.text)} <span>${l.count}</span></div>`).join('');
 }
 // ---------- agents panel ----------
 function agentStatus(c) {
@@ -229,7 +280,8 @@ function cardEl(c) {
   const el = document.createElement('div');
   el.className = `card type-${c.type}` + (c.id === selected ? ' selected' : '') + (running.has(c.id) ? ' busy' : '');
   el.dataset.id = c.id;
-  Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
+  Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
+  el._sig = cardSig(c);
   let extra = '';
   if (c.type === 'chat') {
     extra = `<select class="prov" title="AI provider">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === c.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
@@ -242,7 +294,7 @@ function cardEl(c) {
   el.innerHTML = `<header><span class="title" spellcheck="false">${esc(c.title)}</span>${extra}
     <button class="max" title="Focus (F)" aria-label="Focus">${c.id === focusId ? '🗗' : '⤢'}</button>
     <button class="del" title="Delete card" aria-label="Delete card">×</button></header>
-    <div class="body"></div><div class="port" title="Drag to another card to connect a flow"></div><div class="resize"></div>`;
+    <div class="body"></div><div class="port" title="Drag to another card to connect a flow"></div>${['e', 's', 'w', 'sw', 'se'].map(d => `<div class="rs rs-${d}" data-dir="${d}"></div>`).join('')}`;
   fillBody(el, c);
   bindCard(el, c);
   return el;
@@ -264,7 +316,7 @@ function fillBody(el, c) {
       </div>` : ''}
       ${S.scheduled.filter(x => x.card === c.id).map(x => `<div class="sched">⏰ ${new Date(x.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}: ${esc(x.text.slice(0, 60))}${x.text.length > 60 ? '…' : ''} <button data-x="${x.id}">Cancel</button></div>`).join('')}
       <div class="msgs" aria-live="polite"></div>
-      <form class="composer"><textarea rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card"></textarea>
+      <form class="composer"><textarea rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card">${esc(c.draft || '')}</textarea>
       <button type="button" class="later" title="Send later" aria-label="Send later">⏰</button>
       <button type="button" class="mic ${dictation?.card === c ? 'rec' : ''}" title="Voice typing (Ctrl+M)" aria-label="Voice typing">${dictation?.card === c ? '⏺' : '🎙'}</button>
       ${running.has(c.id) ? '<button type="button" class="stop">■ Stop</button>' : '<button class="send">Send</button>'}</form>`;
@@ -324,23 +376,34 @@ function refreshMsgs(c) {
   rafs.set(c.id, requestAnimationFrame(() => { rafs.delete(c.id); const el = cardDom(c.id); if (el) renderMsgs(el, c); renderPanel(); }));
 }
 const cardDom = id => document.querySelector(`.card[data-id="${id}"]`);
-function rerenderCard(c) { const el = cardDom(c.id); if (el) el.replaceWith(cardEl(c)); drawArrows(); renderPanel(); }
+function rerenderCard(c) { const el = cardDom(c.id); if (el) { const st = cardState(); el.replaceWith(cardEl(c)); restoreCardState(st); } drawArrows(); renderPanel(); }
 
 function bindCard(el, c) {
   const h = el.querySelector('header'), title = el.querySelector('.title');
-  el.addEventListener('pointerdown', () => select(c.id));
+  el.addEventListener('pointerdown', () => { select(c.id); toFront(c, el); });
   title.ondblclick = e => { e.stopPropagation(); title.contentEditable = 'true'; title.focus(); document.getSelection().selectAllChildren(title); };
   title.onblur = () => { title.contentEditable = 'false'; c.title = title.textContent.trim() || c.title; save(); renderAgents(); };
   title.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); title.blur(); } };
   h.ondblclick = e => { if (e.target === h) toggleFocus(c.id); };
   h.addEventListener('pointerdown', e => {
     if (e.target.closest('button,select,input') || title.isContentEditable || c.id === focusId) return;
-    dragPointer(e, (dx, dy) => { c.x += dx; c.y += dy; el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; drawArrows(); });
+    el.classList.add('moving');
+    dragPointer(e, (dx, dy) => { c.x += dx; c.y += dy; el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; arrowsSoon(); }, () => el.classList.remove('moving'));
   });
-  el.querySelector('.resize').addEventListener('pointerdown', e => {
+  // Resize from the right, bottom or left edge, or a bottom corner.
+  $$('.rs', el).forEach(r => r.addEventListener('pointerdown', e => {
     e.stopPropagation();
-    dragPointer(e, (dx, dy) => { c.w = Math.max(220, c.w + dx); c.h = Math.max(120, c.h + dy); el.style.width = c.w + 'px'; el.style.height = c.h + 'px'; drawArrows(); });
-  });
+    const d = r.dataset.dir;
+    let w = c.w, h = c.h; // unclamped size, so the edge follows the pointer back after hitting the minimum
+    dragPointer(e, (dx, dy) => {
+      if (d.includes('e')) w += dx;
+      if (d.includes('s')) h += dy;
+      if (d.includes('w')) { w -= dx; const nw = Math.max(MIN_W, w); c.x += c.w - nw; c.w = nw; }
+      c.w = Math.max(MIN_W, w); c.h = Math.max(MIN_H, h);
+      Object.assign(el.style, { left: c.x + 'px', width: c.w + 'px', height: c.h + 'px' });
+      arrowsSoon();
+    });
+  }));
   el.querySelector('.port').addEventListener('pointerdown', e => startConnect(e, c));
   el.querySelector('.del').onclick = () => deleteCard(c.id);
   el.querySelector('.max').onclick = () => toggleFocus(c.id);
@@ -377,14 +440,16 @@ function bindCard(el, c) {
 
 function bindBody(el, c) {
   const form = el.querySelector('.composer'), ta = form.querySelector('textarea');
-  ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; };
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; };
+  ta.oninput = () => { grow(); c.draft = ta.value; save(); };
+  if (ta.value) requestAnimationFrame(grow);
   ta.onkeydown = e => {
     if (e.key === 'Enter' && !e.shiftKey && S.settings.sendOnEnter) { e.preventDefault(); form.requestSubmit(); }
   };
   form.onsubmit = e => {
     e.preventDefault();
     const t = ta.value.trim(); if (!t || running.has(c.id)) return;
-    ta.value = ''; sendChat(c, t);
+    ta.value = ''; c.draft = ''; save(); sendChat(c, t);
   };
   form.querySelector('.mic').onclick = () => toggleDictation(c);
   form.querySelector('.later').onclick = async () => {
@@ -533,7 +598,7 @@ function installPlugin(raw, { quiet } = {}) {
 function openPluginPicker() {
   const items = S.plugins.filter(p => p.enabled).flatMap(p => [
     ...p.agents.map(a => ({ label: `💬 ${a.title}`, hint: p.name, add: () => addCard('chat', { title: a.title, system: a.system, ...(a.provider && providerCfg(a.provider) ? { provider: a.provider, model: a.model || '' } : {}) }) })),
-    ...p.cards.map(k => ({ label: `🧩 ${k.title}`, hint: p.name, add: () => addCard('html', { title: k.title, code: k.html }) })),
+    ...p.cards.map(k => ({ label: `🧩 ${k.title}`, hint: p.name, add: () => addWidget(k.title, k.html) })),
   ]);
   if (!items.length) return openSettings('plugins'), toast('No agents or cards from plugins yet: install or turn on a plugin first.');
   const sheet = openModal(`<h2>Add from plugins</h2><div class="palette"><ul>${items.map((i, n) => `<li data-n="${n}">${esc(i.label)} <small>${esc(i.hint)}</small></li>`).join('')}</ul></div>
@@ -628,6 +693,72 @@ async function fillPiperList(sheet) {
     try { await bridgeFetch('/voices/delete', { name: b.dataset.name }); if (st.piperVoice === b.dataset.name) { st.piperVoice = ''; save(); } } catch (err) { toast(err.message); }
     fillPiperList(sheet);
   };
+}
+
+// ---------- widgets ----------
+// Every widget is a live card marked as a widget, so Organize keeps them all together.
+function addWidget(title, code, w, h) { return addCard('html', { title, code, w, h, widget: true }); }
+const handyCard = t => CATALOG.find(p => p.id === 'handy-cards').cards.find(k => k.title === t).html;
+function renderMyWidgets() {
+  $('#my-widgets').innerHTML = S.widgets.map(w => `<div class="mine" data-w="${w.id}"><button class="name" title="Add ${esc(w.name)} to the canvas">${esc(w.name)}</button><button class="w-edit" title="Edit ${esc(w.name)}" aria-label="Edit ${esc(w.name)}">✎</button></div>`).join('');
+}
+$('#my-widgets').onclick = e => {
+  const w = S.widgets.find(x => x.id === e.target.closest('[data-w]')?.dataset.w); if (!w) return;
+  if (e.target.closest('.w-edit')) openWidgetDesigner(w); else addWidget(w.name, w.html, 360, 300);
+};
+const WIDGET_PROMPT = `You build small widgets for a dashboard. Answer with ONE complete, self-contained HTML file in a single \`\`\`html code block and nothing else.
+Rules: inline CSS and JavaScript only, no external files, fonts or libraries. It is shown in a small card (about 360×300 px) that can be resized, so use the full width and height and adapt. Clean, modern, readable design (system font, good spacing, soft colors) unless asked otherwise. It runs in a sandbox: it can't save data between visits and has no cookies; it can fetch public APIs that allow it (CORS) without keys, e.g. Open-Meteo. Make it work right away with sensible defaults.`;
+const htmlBlock = text => codeBlocks(text).find(x => x.lang === 'html' || x.lang === '');
+// Design your own: describe it and let an AI build it, or write the HTML yourself; see it live, then save or add it.
+function openWidgetDesigner(w = null) {
+  const st = S.settings;
+  const prov = st.widgetProvider || st.defaultProvider, model = st.widgetModel ?? (prov === st.defaultProvider ? st.defaultModel : '');
+  const sheet = openModal(`<h2>${w ? 'Edit widget' : 'Design your own widget'}</h2>
+    <div class="row"><label>Name</label><input class="wd-name" value="${esc(w?.name || '')}" placeholder="e.g. Bitcoin price, Water tracker, Quote of the day"></div>
+    <div class="row"><label>Describe it</label><textarea class="wd-ask" rows="3" placeholder="e.g. A water tracker: 8 glasses I can tap, a progress ring, blue and calm."></textarea></div>
+    <div class="row three"><label>Built by</label><select class="wd-prov">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === prov ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select><input class="wd-model" value="${esc(model)}" placeholder="model"><button class="primary wd-build">${w ? 'Change with AI' : 'Build with AI'}</button></div>
+    <div class="wd-split"><textarea class="wd-code" spellcheck="false" placeholder="…or write or paste HTML here">${esc(w?.html || '')}</textarea><iframe class="wd-prev" sandbox="allow-scripts allow-forms allow-modals" title="Preview"></iframe></div>
+    <p class="hint wd-status">The preview updates as you type. Your widgets appear in the sidebar under Widgets.</p>
+    <p><button class="primary wd-save">Save widget</button> <button class="wd-add">Save and add to canvas</button> ${w ? '<button class="wd-del">Delete</button>' : ''} <button class="wd-cancel">Cancel</button></p>`);
+  sheet.classList.add('wide');
+  const $s = q => sheet.querySelector(q), code = $s('.wd-code'), prev = $s('.wd-prev'), status = t => { $s('.wd-status').textContent = t; };
+  let timer; const preview = () => { clearTimeout(timer); timer = setTimeout(() => { prev.srcdoc = code.value; }, 300); };
+  code.oninput = preview; prev.srcdoc = code.value;
+  let ctrl = null;
+  $s('.wd-build').onclick = async () => {
+    if (ctrl) return ctrl.abort();
+    const want = $s('.wd-ask').value.trim(); if (!want) return $s('.wd-ask').focus();
+    const id = $s('.wd-prov').value, cfg = providerCfg(id), m = $s('.wd-model').value.trim();
+    Object.assign(st, { widgetProvider: id, widgetModel: m }); save();
+    if (!cfg || (!cfg.key && !cfg.noKey)) return status('Add a key for that AI in Settings → Providers first.');
+    if (!m) return status('Type a model name first.');
+    const btn = $s('.wd-build'), label = btn.textContent; btn.textContent = 'Stop'; ctrl = new AbortController();
+    const msg = code.value.trim() ? `Here is my widget:\n\`\`\`html\n${code.value}\n\`\`\`\nChange it: ${want}` : `Build this widget: ${want}`;
+    let out = ''; status('Building…');
+    try {
+      await streamChat(cfg, { model: m, system: WIDGET_PROMPT, messages: [{ role: 'user', content: msg }] }, t => {
+        out += t; const b = htmlBlock(out); if (b) code.value = b.code;
+        status(`Building… ${out.length} characters`);
+      }, ctrl.signal);
+      const b = htmlBlock(out);
+      if (b) { code.value = b.code; prev.srcdoc = b.code; status('Done. Try it in the preview, then save it, or describe a change and press the button again.'); }
+      else status('The AI did not send HTML. Try again or describe it differently.');
+      if (!$s('.wd-name').value.trim()) $s('.wd-name').value = want.split(/[.:,\n]/)[0].slice(0, 40);
+    } catch (e) { status(e.name === 'AbortError' ? 'Stopped.' : 'Could not build it: ' + e.message); }
+    ctrl = null; btn.textContent = label;
+  };
+  const store = () => {
+    const name = $s('.wd-name').value.trim(), html = code.value.trim();
+    if (!name) { $s('.wd-name').focus(); status('Give your widget a name.'); return false; }
+    if (!html) { status('There is no widget yet: describe it and press Build with AI, or write HTML.'); return false; }
+    if (w) Object.assign(w, { name, html }); else S.widgets.push(w = { id: uid(), name, html });
+    save(); renderMyWidgets(); return true;
+  };
+  $s('.wd-save').onclick = () => { if (store()) { closeModal(); toast(`Saved "${w.name}" under Widgets.`); } };
+  $s('.wd-add').onclick = () => { if (store()) { closeModal(); addWidget(w.name, w.html, 360, 300); } };
+  $s('.wd-cancel').onclick = () => { ctrl?.abort(); closeModal(); };
+  if (w) $s('.wd-del').onclick = () => { if (confirm(`Delete the widget "${w.name}"? Cards already on the canvas stay.`)) { S.widgets = S.widgets.filter(x => x !== w); save(); renderMyWidgets(); closeModal(); } };
+  (w ? code : $s('.wd-ask')).focus();
 }
 
 // ---------- monthly goals ----------
@@ -790,7 +921,7 @@ function addCard(type, props = {}, at, cv = canvas(), { quiet } = {}) {
                  note: { title: `Note ${n}`, text: '', editing: true },
                  html: { title: `Card ${n}`, code: '', editing: false },
                  web:  { title: `Web ${n}`, url: '' } }[type];
-  const c = { ...base, ...props, id: uid(), type, x: Math.round(p.x), y: Math.round(p.y), w: props.w || w, h: props.h || h };
+  const c = { ...base, ...props, id: uid(), type, x: Math.round(p.x), y: Math.round(p.y), w: props.w || w, h: props.h || h, z: Math.max(0, ...cv.cards.map(k => k.z || 0)) + 1 }; // new cards open in front
   if (type === 'chat') c.messages = (props.messages || []).filter(m => !m.pending);
   cv.cards.push(c);
   if (!quiet) selected = c.id;
@@ -824,12 +955,31 @@ function select(id) {
 }
 function toggleFocus(id) { focusId = focusId === id ? null : id; render(); }
 
-function dragPointer(e, onMove) {
+const MIN_W = 220, MIN_H = 120;
+// One update per frame, however fast the pointer moves. While dragging, pages inside cards
+// can't swallow the pointer (that made drags stick when passing over a web or live card).
+function dragPointer(e, onMove, onEnd) {
   e.preventDefault();
-  let lx = e.clientX, ly = e.clientY; const z = canvas().view.z;
-  const move = ev => { onMove((ev.clientX - lx) / z, (ev.clientY - ly) / z); lx = ev.clientX; ly = ev.clientY; };
-  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); save(); };
-  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  const z = canvas().view.z;
+  let lx = e.clientX, ly = e.clientY, px = lx, py = ly, frame = 0;
+  document.body.classList.add('dragging');
+  const flush = () => { frame = 0; if (px !== lx || py !== ly) { onMove((px - lx) / z, (py - ly) / z); lx = px; ly = py; } };
+  const move = ev => { px = ev.clientX; py = ev.clientY; if (!frame) frame = requestAnimationFrame(flush); };
+  const up = () => {
+    if (frame) { cancelAnimationFrame(frame); flush(); }
+    document.body.classList.remove('dragging');
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+    onEnd?.(); drawArrows(); save();
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+}
+let arrowFrame = 0;
+const arrowsSoon = () => { if (!arrowFrame) arrowFrame = requestAnimationFrame(() => { arrowFrame = 0; drawArrows(); }); };
+// The card you touch comes to the front.
+function toFront(c, el) {
+  const top = Math.max(0, ...canvas().cards.map(k => k.z || 0));
+  if ((c.z || 0) === top && top) return;
+  c.z = top + 1; el.style.zIndex = c.z; save();
 }
 
 // ---------- canvas interactions ----------
@@ -838,19 +988,23 @@ vp.addEventListener('pointerdown', e => {
   closeMenu(); select(null);
   if (e.button !== 0 && e.button !== 1) return;
   vp.classList.add('panning');
-  const v = canvas().view; let lx = e.clientX, ly = e.clientY;
-  const move = ev => { v.x += ev.clientX - lx; v.y += ev.clientY - ly; lx = ev.clientX; ly = ev.clientY; applyView(); };
-  const up = () => { vp.classList.remove('panning'); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); save(); };
-  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  stopViewAnim();
+  document.activeElement?.blur?.();
+  if (document.activeElement?.closest?.('.card')) document.activeElement.blur();
+  const v = canvas().view;
+  dragPointer(e, (dx, dy) => { v.x += dx * v.z; v.y += dy * v.z; applyView(); }, () => vp.classList.remove('panning'));
 });
 vp.addEventListener('wheel', e => {
   const inCard = e.target.closest('.card');
   if (inCard && !e.ctrlKey) return; // let card content scroll
   e.preventDefault();
-  if (e.ctrlKey || !inCard) {
-    if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
-    else { canvas().view.x -= e.deltaX; applyView(); save(); }
-  }
+  stopViewAnim();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines / pages → pixels (Firefox, some mice)
+  const dx = e.deltaX * unit, dy = e.deltaY * unit;
+  // Pinch (Ctrl+wheel) and the mouse wheel zoom; a sideways trackpad swipe or Shift+wheel pans.
+  if (e.shiftKey && !e.ctrlKey) { canvas().view.x -= dy || dx; applyView(); save(); }
+  else if (e.ctrlKey || Math.abs(dy) >= Math.abs(dx)) zoomAt(Math.exp(-Math.max(-120, Math.min(120, dy)) * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY);
+  else { canvas().view.x -= dx; applyView(); save(); }
 }, { passive: false });
 vp.addEventListener('contextmenu', e => {
   if (e.target.closest('.card')) return;
@@ -874,7 +1028,7 @@ function openMenu(x, y, items) {
 }
 function closeMenu() { $('#menu').hidden = true; }
 document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) closeMenu(); });
-function openModal(html) { const m = $('#modal'); m.querySelector('.sheet').innerHTML = html; m.hidden = false; return m.querySelector('.sheet'); }
+function openModal(html) { const m = $('#modal'), sh = m.querySelector('.sheet'); sh.className = 'sheet'; sh.onclick = sh.onchange = null; sh.innerHTML = html; m.hidden = false; return sh; }
 function closeModal() { $('#modal').hidden = true; }
 $('#modal').addEventListener('pointerdown', e => { if (e.target.id === 'modal') closeModal(); });
 function ask(label, value = '') {
@@ -887,9 +1041,10 @@ function ask(label, value = '') {
     inp.focus(); inp.select();
   });
 }
-function toast(t) {
+function toast(t, action) {
   const d = document.createElement('div'); d.textContent = t; $('#toast').append(d);
-  setTimeout(() => d.remove(), 3800);
+  if (action) { const b = document.createElement('button'); b.textContent = action[0]; b.onclick = () => { d.remove(); action[1](); }; d.append(' ', b); }
+  setTimeout(() => d.remove(), action ? 8000 : 3800);
 }
 function download(name, text, type = 'application/json') {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name.replace(/[\\/:*?"<>|]/g, '_'); a.click();
@@ -931,6 +1086,14 @@ function openSettings(tab) {
       <h3>Layout</h3>
       <div class="row"><label>Dot grid</label><input type="checkbox" class="chk" data-k="grid" ${st.grid ? 'checked' : ''}></div>
       <div class="row"><label>Compact headers</label><input type="checkbox" class="chk" data-k="compact" ${st.compact ? 'checked' : ''}></div>
+      <h3>Typing sound</h3>
+      <div class="row"><label>Sound while you type</label><select class="tsound"><option value="off">Off</option>${Object.entries(SOUNDS).map(([k, l]) => `<option value="${k}" ${k === st.typingSound ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="row"><label>Volume: <b class="v-typingVolume">${st.typingVolume}</b></label><input type="range" min="0.05" max="1" step="0.05" class="tts-num" data-k="typingVolume" value="${st.typingVolume}"></div>
+      <p class="hint">Type in any box to hear it. Space, Enter and Backspace sound a little deeper, like bigger keys.</p>
+      <h3>Typing sound</h3>
+      <div class="row"><label>Sound while typing</label><select class="tsound"><option value="off">Off</option>${Object.entries(SOUNDS).map(([k, l]) => `<option value="${k}" ${k === st.typingSound ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="row"><label>Volume: <b class="v-typingVolume">${st.typingVolume}</b></label><input type="range" min="0.05" max="1" step="0.05" class="tts-num" data-k="typingVolume" value="${st.typingVolume}"></div>
+      <div class="row"><label>Try it</label><input placeholder="Type here to hear it" aria-label="Try the typing sound"></div>
       <div class="row"><label>Canvas only (hide sidebar)</label><input type="checkbox" class="chk" data-k="canvasOnly" ${st.canvasOnly ? 'checked' : ''}> <span class="hint">Ctrl+\\ toggles</span></div>
       <h3>Custom CSS</h3><p class="hint">Anything else: restyle any part of the app. Example: <code>.card header { background: var(--accent); }</code></p>
       <textarea class="css" rows="6" style="width:100%;font-family:monospace">${esc(st.customCss)}</textarea>`;
@@ -1040,6 +1203,8 @@ function openSettings(tab) {
   on('.accent-reset', 'onclick', () => { st.accent = ''; persist(); openSettings(); });
   on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
   on('.cumode', 'onchange', e => { st.computerMode = e.target.value; save(); });
+  on('.tsound', 'onchange', e => { st.typingSound = e.target.value; save(); if (e.target.value !== 'off') playKey(e.target.value, st.typingVolume); });
+  on('.tsound', 'onchange', e => { st.typingSound = e.target.value; save(); if (e.target.value !== 'off') playKey(e.target.value, st.typingVolume); });
   on('.tts-engine', 'onchange', e => { st.ttsEngine = e.target.value; save(); openSettings('voice'); });
   on('.tts-voice', 'onchange', e => { st.ttsVoice = e.target.value; save(); });
   $$('.tts-num', sheet).forEach(i => i.oninput = () => { st[i.dataset.k] = Number(i.value); sheet.querySelector('.v-' + i.dataset.k).textContent = i.value; save(); });
@@ -1301,6 +1466,41 @@ async function runBlender(c, blocks, hops) {
   deliver(c, `Blender results:\n\n${out.join('\n\n')}${scene ? `\n\nScene now: ${scene}` : ''}\n\nIf the task is done, say so briefly without a blender block.`, hops + 1);
 }
 
+// ---------- organize ----------
+// Groups the canvas by topic (code, design, writing, … or whatever cards share) and glides them into place.
+function organize() {
+  const cv = canvas(), cs = cv.cards;
+  if (cs.length < 2) return toast('Add a few cards first, then press Organize.');
+  if (focusId) toggleFocus(focusId);
+  const before = { pos: cs.map(c => [c.id, c.x, c.y]), labels: cv.labels };
+  const groups = groupCards(cs, cv.arrows);
+  const origin = { x: Math.min(...cs.map(c => c.x)), y: Math.min(...cs.map(c => c.y)) };
+  const { positions, labels } = layoutGroups(groups, cs, origin);
+  cv.labels = labels;
+  moveCards(new Map([...positions].map(([id, p]) => [id, p])), () => { zoomFit(); });
+  renderLabels();
+  toast(`Sorted ${cs.length} cards into ${groups.length} group${groups.length === 1 ? '' : 's'}: ${groups.map(g => g.name).join(', ')}.`, ['Undo', () => {
+    cv.labels = before.labels; renderLabels();
+    moveCards(new Map(before.pos.map(([id, x, y]) => [id, { x, y }])), () => zoomFit());
+  }]);
+}
+// Glides cards to new spots; arrows follow along.
+function moveCards(targets, done, ms = 420) {
+  const cs = canvas().cards.filter(c => targets.has(c.id)).map(c => ({ c, x0: c.x, y0: c.y, ...targets.get(c.id) }));
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) ms = 0;
+  const t0 = performance.now();
+  const step = now => {
+    const k = ms ? Math.min(1, (now - t0) / ms) : 1, e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    for (const m of cs) {
+      m.c.x = Math.round(m.x0 + (m.x - m.x0) * e); m.c.y = Math.round(m.y0 + (m.y - m.y0) * e);
+      const el = cardDom(m.c.id); if (el) { el.style.left = m.c.x + 'px'; el.style.top = m.c.y + 'px'; }
+    }
+    drawArrows();
+    if (k < 1) requestAnimationFrame(step); else { save(); done?.(); }
+  };
+  requestAnimationFrame(step);
+}
+
 // ---------- command palette ----------
 function openPalette() {
   const actions = [
@@ -1312,7 +1512,7 @@ function openPalette() {
     ['🎙 Voice settings', () => openSettings('voice')], ['🧰 Add from plugins', openPluginPicker], ['📣 Ask all chats', () => ACTS['ask-all']()], ['🧰 Plugins', () => openSettings('plugins')], ['⚡ Skills', () => openSettings('skills')], ['🖼 Toggle canvas only', () => { S.settings.canvasOnly = !S.settings.canvasOnly; save(); applyAppearance(); }],
     ...S.settings.quickAgents.map(q => [`＋ New ${q.label}`, () => openQuickAgent(q)]),
     ['🤖 Quick agents', () => openSettings('flows')],
-    ['Monthly goals', () => openGoals()], ['Weather widget', () => ACTS['w-weather']()], ['Clock widget', () => ACTS['w-clock']()], ['Calendar widget', () => ACTS['w-calendar']()],
+    ['Organize cards by topic', () => organize()], ['Clear group labels', () => { canvas().labels = []; save(); renderLabels(); }], ['Monthly goals', () => openGoals()], ['Design your own widget', () => openWidgetDesigner()], ['Weather widget', () => ACTS['w-weather']()], ['Clock widget', () => ACTS['w-clock']()], ['Calendar widget', () => ACTS['w-calendar']()],
     ['💻 Code panel', () => showPanel('code')], ['🧊 Blender panel', () => showPanel('blender')], ['▶ Start Blender', () => { showPanel('blender'); blenderStart(); }],
     ...Object.keys(THEMES).map(t => [`Theme: ${t}`, () => { S.settings.theme = t; S.settings.accent = ''; save(); applyAppearance(); }]),
   ].map(([label, fn]) => ({ label, hint: 'action', fn }));
@@ -1354,15 +1554,27 @@ const ACTS = {
     if (t?.trim()) chats.forEach(c => deliver(c, t.trim(), 0));
   }, palette: openPalette, settings: () => openSettings(),
   panel: () => { S.settings.panel = !S.settings.panel; save(); renderPanel(); },
-  'w-weather': async () => { const city = (await ask('Weather for which city?', ''))?.trim(); if (city) addCard('html', { title: `Weather · ${city}`, code: weatherWidget(city), w: 380, h: 260 }); },
-  'w-clock': async () => { const z = await ask('Time zone (leave empty for your own), e.g. Europe/Zurich or America/New_York', ''); if (z !== null && z !== undefined) addCard('html', { title: z.trim() ? `Clock · ${z.trim()}` : 'Clock', code: clockWidget(z.trim()), w: 300, h: 190 }); },
+  'w-weather': async () => { const city = (await ask('Weather for which city?', ''))?.trim(); if (city) addWidget(`Weather · ${city}`, weatherWidget(city), 380, 260); },
+  'w-clock': async () => { const z = await ask('Time zone (leave empty for your own), e.g. Europe/Zurich or America/New_York', ''); if (z !== null && z !== undefined) addWidget(z.trim() ? `Clock · ${z.trim()}` : 'Clock', clockWidget(z.trim()), 300, 190); },
   goals: () => openGoals(),
-  'w-calendar': () => addCard('html', { title: 'Calendar', code: calendarWidget(), w: 320, h: 300 }),
-  'zoom-in': () => { const r = vp.getBoundingClientRect(); zoomAt(1.2, r.left + r.width / 2, r.top + r.height / 2); },
-  'zoom-out': () => { const r = vp.getBoundingClientRect(); zoomAt(1 / 1.2, r.left + r.width / 2, r.top + r.height / 2); },
+  'w-calendar': () => addWidget('Calendar', calendarWidget(), 320, 300),
+  'w-timer': () => addWidget('Focus timer', handyCard('Focus timer'), 300, 260),
+  'w-checklist': () => addWidget('Checklist', handyCard('Checklist'), 320, 340),
+  'w-empty': () => addCard('html', { editing: true, widget: true }),
+  'w-design': () => openWidgetDesigner(),
+  'zoom-in': () => zoomBy(1.25),
+  'zoom-out': () => zoomBy(1 / 1.25),
+  organize: () => organize(),
   'zoom-fit': zoomFit,
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACTS[b.dataset.act]?.(); });
+// Typing sound (Settings → Appearance). Only for keys that type or edit text, never for shortcuts.
+document.addEventListener('keydown', e => {
+  const kind = S.settings.typingSound;
+  if (kind === 'off' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  if (!e.target.closest?.('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]), textarea, [contenteditable="true"]')) return;
+  if (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Enter' || e.key === 'Delete') playKey(kind, S.settings.typingVolume, e.key === ' ' || e.key === 'Enter' || e.key === 'Backspace');
+}, true);
 document.addEventListener('keydown', e => {
   const typing = e.target.closest('input, textarea, select, [contenteditable="true"]');
   const mod = e.ctrlKey || e.metaKey;
