@@ -8,6 +8,7 @@ import { codeBlocks, blenderBlocks, BLENDER_PROMPT } from './workbench.js';
 import { weatherWidget, clockWidget, calendarWidget } from './widgets.js';
 import { groupCards, layoutGroups } from './organize.js';
 import { SOUNDS, playKey } from './sounds.js';
+import { newerModel, versionOf } from './models.js';
 import { CATALOG, validatePlugin, parseSkillMd, toSkillMd, skillsPrompt, parseSkillRequest, slug } from './plugins.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -38,7 +39,7 @@ function defaults() {
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
-      goalsToAgents: true, typingSound: 'off', typingVolume: 0.5, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
+      goalsToAgents: true, typingSound: 'off', typingVolume: 0.5, autoUpgrade: true, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -311,6 +312,7 @@ function fillBody(el, c) {
         <label>Working folder</label><input class="cwd" placeholder="default: your home folder" value="${esc(c.cwd || '')}" title="Full path of the folder this agent works in, e.g. C:\\Projects\\site or /Users/you/site">` : ''}
         ${S.settings.computerUse ? `<label>Computer</label><label class="hint"><input type="checkbox" class="cu" ${c.computer ? 'checked' : ''}> 🖥 Can control this computer (Settings → Computer)</label>` : ''}
         <label>Blender</label><label class="hint"><input type="checkbox" class="bl" ${c.blender ? 'checked' : ''}> 🧊 Can use Blender (🧊 panel on the right)</label>
+        <label>Model</label><label class="hint"><input type="checkbox" class="pin" ${c.pinModel ? 'checked' : ''}> Keep this model (don't switch to newer versions)</label>
         <label>Max tokens</label><input class="maxt" type="number" min="1" placeholder="8192" value="${esc(c.maxTokens ?? '')}">
         <label></label><div><button class="clear">🧹 Clear chat</button> <button class="dup">⧉ Duplicate</button> <button class="export">⬇ Export .md</button></div>
       </div>` : ''}
@@ -470,6 +472,7 @@ function bindBody(el, c) {
   const cwd = el.querySelector('.cwd'); if (cwd) cwd.oninput = () => { c.cwd = cwd.value.trim(); save(); };
   const cu = el.querySelector('.cu'); if (cu) cu.onchange = () => { c.computer = cu.checked; save(); };
   const bl = el.querySelector('.bl'); if (bl) bl.onchange = () => { c.blender = bl.checked; save(); };
+  const pin = el.querySelector('.pin'); if (pin) pin.onchange = () => { c.pinModel = pin.checked; save(); };
   const maxt = el.querySelector('.maxt'); if (maxt) maxt.oninput = () => { c.maxTokens = maxt.value; save(); };
   const clr = el.querySelector('.clear'); if (clr) clr.onclick = () => { if (confirm('Clear this chat?')) { c.messages = []; save(); renderMsgs(el, c); } };
   const dup = el.querySelector('.dup'); if (dup) dup.onclick = () => addCard('chat', { ...structuredClone(c), id: undefined, title: c.title + ' (copy)', showOpts: false }, nextTo(c));
@@ -760,6 +763,43 @@ function openWidgetDesigner(w = null) {
   if (w) $s('.wd-del').onclick = () => { if (confirm(`Delete the widget "${w.name}"? Cards already on the canvas stay.`)) { S.widgets = S.widgets.filter(x => x !== w); save(); renderMyWidgets(); closeModal(); } };
   (w ? code : $s('.wd-ask')).focus();
 }
+
+// ---------- newer models ----------
+// Moves chats, quick agents and the default model to a newer version of the same model when one comes out.
+async function modelCatalog(id) {
+  const cfg = providerCfg(id);
+  if (id === 'local' || !cfg?.key) { // subscriptions (and providers without a key): OpenRouter's public list, spelled its own way
+    const r = await fetch('https://openrouter.ai/api/v1/models');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return { names: ((await r.json()).data || []).map(m => m.id), rename: true };
+  }
+  return { names: await listModels(cfg), rename: false };
+}
+// "codex:gpt-6.3-astra" → "6.3", "claude-opus-5-5" → "5.5": how the version appears in a button's name.
+const shownVersion = m => versionOf(m.split(/[:/]/).pop())?.version.join('.') || '\u0000';
+async function upgradeModels(asked = false) {
+  if (!S.settings.autoUpgrade && !asked) return;
+  const users = [ // everything that names a model: [provider, read, write]
+    ...S.canvases.flatMap(cv => cv.cards.filter(c => c.type === 'chat' && !c.pinModel && c.model).map(c => [c.provider, () => c.model, m => { c.model = m; }])),
+    ...S.settings.quickAgents.filter(q => q.model).map(q => [q.provider, () => q.model, m => { q.label = q.label.replace(shownVersion(q.model), shownVersion(m)); q.model = m; }]),
+    ...(S.settings.defaultModel ? [[S.settings.defaultProvider, () => S.settings.defaultModel, m => { S.settings.defaultModel = m; }]] : []),
+  ];
+  const catalogs = new Map(), changes = new Map();
+  for (const [prov, get, set] of users) {
+    if (!catalogs.has(prov)) catalogs.set(prov, modelCatalog(prov).catch(() => null)); // offline or no list: skip quietly
+    const cat = await catalogs.get(prov);
+    const next = cat && newerModel(get(), cat.names, { rename: cat.rename });
+    if (!next) continue;
+    const key = `${get()} → ${next}`;
+    changes.set(key, (changes.get(key) || 0) + 1);
+    set(next);
+  }
+  if (!changes.size) { if (asked) toast('All your models are the newest versions.'); return; }
+  save(); render();
+  for (const [k, n] of changes) toast(`New model: ${k} (${n} place${n > 1 ? 's' : ''}).`);
+}
+setTimeout(upgradeModels, 5000);
+setInterval(upgradeModels, 6 * 3600 * 1000);
 
 // ---------- monthly goals ----------
 let goalsMonth = monthKey();
@@ -1089,7 +1129,10 @@ function openSettings(tab) {
       <button class="add-custom">＋ Add provider</button>
       <h3>New chats start with</h3>
       <div class="row"><label>Provider</label><select class="defprov">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === st.defaultProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
-      <div class="row"><label>Model</label><input class="defmodel" value="${esc(st.defaultModel)}" placeholder="e.g. claude-sonnet-5-5"></div>`;
+      <div class="row"><label>Model</label><input class="defmodel" value="${esc(st.defaultModel)}" placeholder="e.g. claude-sonnet-5-5"></div>
+      <h3>New models</h3>
+      <div class="row"><label>Switch to newer models automatically</label><span><input type="checkbox" class="chk" data-k="autoUpgrade" ${st.autoUpgrade ? 'checked' : ''}> <button class="upg-now">Check now</button></span></div>
+      <p class="hint">When a newer version of a model you use comes out (e.g. gpt-6.3-astra → gpt-6.4-astra), your chats, quick agents and default model move to it. Mosaic checks when it starts and every 6 hours, using your providers' model lists and OpenRouter's public list. Only the version changes: "mini", "preview" or dated models are never picked. To keep a chat on its model, tick <b>Keep this model</b> in its ⚙.</p>`;
   } else if (settingsTab === 'appearance') {
     body = `<h3>Theme</h3><div class="swatches">${Object.entries(THEMES).map(([k, t]) => `<button data-theme="${k}" class="${k === st.theme ? 'on' : ''}" style="background:${t.bg};color:${t.text};box-shadow: inset 0 -14px 0 ${t.accent}">${k}</button>`).join('')}</div>
       <div class="row"><label>Accent colour</label><span><input type="color" class="accent" value="${st.accent || THEMES[st.theme].accent}"> <button class="accent-reset">Theme default</button></span></div>
@@ -1222,7 +1265,7 @@ function openSettings(tab) {
   on('.accent-reset', 'onclick', () => { st.accent = ''; persist(); openSettings(); });
   on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
   on('.cumode', 'onchange', e => { st.computerMode = e.target.value; save(); });
-  on('.tsound', 'onchange', e => { st.typingSound = e.target.value; save(); if (e.target.value !== 'off') playKey(e.target.value, st.typingVolume); });
+  on('.upg-now', 'onclick', () => upgradeModels(true));
   on('.tsound', 'onchange', e => { st.typingSound = e.target.value; save(); if (e.target.value !== 'off') playKey(e.target.value, st.typingVolume); });
   on('.tts-engine', 'onchange', e => { st.ttsEngine = e.target.value; save(); openSettings('voice'); });
   on('.tts-voice', 'onchange', e => { st.ttsVoice = e.target.value; save(); });

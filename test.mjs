@@ -12,6 +12,7 @@ import { callTool, TOOL } from './computer-mcp.mjs';
 import { toPrompt, parseModel, claudeLine, parseOptions, AGENTS } from './bridge.mjs';
 import { codeBlocks, blenderBlocks, toolUseText } from './workbench.js';
 import { readFileSync } from 'node:fs';
+import { versionOf, newerModel } from './models.js';
 import { voiceFile, listVoices, saveVoiceFile, deleteVoice } from './voices.mjs';
 import { groupCards, topicOf, layoutGroups } from './organize.js';
 import { findBlender, installCommand, blenderCall } from './blender.mjs';
@@ -344,6 +345,29 @@ assert.equal(monthKey(new Date(2026, 0, 31)), '2026-01');
   }
   assert.ok(labels.every(l => l.y >= 50 && l.x >= 100));
   assert.deepEqual(groupCards([]), []);
+}
+
+// Automatic model upgrades: only a newer version of the very same model
+{
+  assert.deepEqual(versionOf('gpt-6.3-astra'), { family: 'gpt-#-astra', version: [6, 3], dots: true });
+  assert.deepEqual(versionOf('claude-opus-5-5'), { family: 'claude-opus-#', version: [5, 5], dots: false });
+  assert.equal(versionOf('claude'), null);
+  const oa = ['gpt-6.3-astra', 'gpt-6.4-astra', 'gpt-6.4-astra-mini', 'gpt-6.5-astra-preview', 'gpt-6.4-astra-2026-12-20', 'gpt-6.2-sol', 'gpt-6.10-sol'];
+  assert.equal(newerModel('gpt-6.3-astra', oa), 'gpt-6.4-astra');
+  assert.equal(newerModel('gpt-6.4-astra', oa), null);
+  assert.equal(newerModel('gpt-6.2-sol', oa), 'gpt-6.10-sol', '6.10 is newer than 6.2');
+  assert.equal(newerModel('gpt-6.4-astra-mini', oa), null);
+  assert.equal(newerModel('gpt-6.3-astra', ['gpt-7-astra', 'gpt-6.4-astra']), 'gpt-7-astra');
+  assert.equal(newerModel('claude-opus-5-5', ['claude-opus-5-6', 'claude-opus-5-6-20270101', 'claude-sonnet-6']), 'claude-opus-5-6');
+  assert.equal(newerModel('claude-sonnet-5', ['claude-sonnet-5-5']), 'claude-sonnet-5-5');
+  // subscriptions are checked against OpenRouter's list, which writes names its own way
+  const or = ['openai/gpt-6.4-astra', 'anthropic/claude-opus-5.6', 'google/gemini-3.5-pro'];
+  assert.equal(newerModel('codex:gpt-6.3-astra', or, { rename: true }), 'codex:gpt-6.4-astra');
+  assert.equal(newerModel('claude:claude-opus-5-5', or, { rename: true }), 'claude:claude-opus-5-6');
+  assert.equal(newerModel('gemini:gemini-3-pro', or, { rename: true }), 'gemini:gemini-3.5-pro');
+  assert.equal(newerModel('openai/gpt-6.3-astra', or), 'openai/gpt-6.4-astra');
+  assert.equal(newerModel('claude:opus', or, { rename: true }), null, 'aliases already follow the newest model');
+  assert.equal(newerModel('', or), null);
 }
 
 console.log('all tests passed');
