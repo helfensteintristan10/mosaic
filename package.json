@@ -14,7 +14,8 @@
     "web": "python3 -m http.server 8080",
     "bridge": "node bridge.mjs",
     "test": "node test.mjs",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "test:browser": "node tests/run.cjs"
   },
   "devDependencies": {
     "electron": "^45.7.0",

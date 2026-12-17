@@ -26,7 +26,7 @@ python3 -m http.server 8080
 
 Then open http://localhost:8080 and add a key under **Settings → Providers**. Any static host works too (GitHub Pages, Netlify and so on). Opening `index.html` straight from disk won't work, because browsers block ES modules on `file://`.
 
-Test: `node test.mjs`
+Test: `node test.mjs` (logic), and `node tests/run.cjs` (the app in a real browser: dragging, Organize, widgets, narrow windows; needs Playwright with Chromium, AI answers are faked).
 
 ## Use your subscriptions (Claude Pro/Max, ChatGPT Plus/Pro, Google), no API keys
 
