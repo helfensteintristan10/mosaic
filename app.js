@@ -1587,6 +1587,10 @@ const ACTS = {
   'zoom-fit': zoomFit,
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACTS[b.dataset.act]?.(); });
+// Narrow windows: ☰ opens the sidebar; picking something or clicking elsewhere closes it.
+const setNav = open => { document.body.classList.toggle('nav-open', open); $('#nav-btn').setAttribute('aria-expanded', open); };
+$('#nav-btn').onclick = e => { e.stopPropagation(); setNav(!document.body.classList.contains('nav-open')); };
+document.addEventListener('click', e => { if (document.body.classList.contains('nav-open') && (!e.target.closest('#sidebar') || e.target.closest('[data-act], .name'))) setNav(false); });
 // Typing sound (Settings → Appearance). Only for keys that type or edit text, never for shortcuts.
 document.addEventListener('keydown', e => {
   const kind = S.settings.typingSound;

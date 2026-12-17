@@ -10,6 +10,7 @@
 <body>
 <div id="wallpaper"></div>
 <div id="app">
+  <button id="nav-btn" aria-label="Menu" aria-expanded="false">☰</button>
   <aside id="sidebar">
     <div class="brand">Mosaic</div>
     <button class="primary" data-act="new-chat">New chat</button>
@@ -49,7 +50,7 @@
     </div>
     <div id="focus-layer"></div>
     <div id="zoom-ctl"><button data-act="zoom-out">−</button><span id="zoom-label">100%</span><button data-act="zoom-in">＋</button><button data-act="zoom-fit" title="Fit all">⤢</button><button data-act="organize" class="organize" title="Organize: sort the cards into groups by topic">Organize</button></div>
-    <div id="empty-hint">Right-click the canvas, or press <b>＋ New chat</b>.<br>Add your API keys in <b>Settings → Providers</b> first.</div>
+    <div id="empty-hint"><div>Right-click the canvas, or press <b>＋ New chat</b>.<br>Add your API keys in <b>Settings → Providers</b> first.</div></div>
   </main>
   <aside id="panel" hidden aria-label="Code and Blender">
     <div class="ptabs" role="tablist"><button data-ptab="code" role="tab">Code</button><button data-ptab="blender" role="tab">Blender</button><span class="spacer"></span><button data-act="panel" aria-label="Close panel" title="Ctrl+J">✕</button></div>
