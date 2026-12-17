@@ -2,7 +2,7 @@ const { chromium } = require('playwright');
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 (async () => {
   const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1400, height: 900 } }); const errs = []; p.on('pageerror', e => errs.push(e.message));
-  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.click('.sheet .close');
+  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.check('.g-terms'); await p.click('.g-none');  await p.click('.sheet .close');
   await p.click('[data-act="new-chat"]'); await p.click('[data-act="new-note"]');
   const cards = p.locator('.card');
   const c2 = await cards.nth(1).boundingBox();

@@ -15,17 +15,18 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { toolUseText } from './workbench.js';
-import { listVoices, saveVoiceFile, deleteVoice, speakWith, installPiper } from './voices.mjs';
+import { VOICES_DIR, listVoices, saveVoiceFile, deleteVoice, speakWith, installPiper } from './voices.mjs';
 import { blenderCall, startBlender, installBlender } from './blender.mjs';
 
 let PORT = Number(process.env.MOSAIC_PORT) || 4317;
 let TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
 let WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
 let STATIC = null; // the desktop app also serves Mosaic's own files from here
+let PRIVACY = null; // the desktop app's own stored data ({ wipe }); the plain bridge has none
 let UPDATE = null; // the desktop app's updater ({ status, check, install }); the plain bridge has none
 let COMPUTER = null; // the desktop app's computer control ({ act, end }); the plain bridge has none
-const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js', '/workbench.js': 'workbench.js', '/widgets.js': 'widgets.js', '/organize.js': 'organize.js', '/sounds.js': 'sounds.js', '/models.js': 'models.js' };
-const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css' };
+const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js', '/workbench.js': 'workbench.js', '/widgets.js': 'widgets.js', '/organize.js': 'organize.js', '/sounds.js': 'sounds.js', '/models.js': 'models.js', ...Object.fromEntries(['PRIVACY', 'TERMS', 'THIRD-PARTIES', 'DATA-PROCESSING'].map(n => [`/legal/${n}.md`, `legal/${n}.md`])) };
+const TYPES = { md: 'text/markdown', html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css' };
 
 // Model name in Mosaic: "claude", "claude:opus", "codex", "codex:gpt-5", "gemini", "gemini:gemini-2.5-pro".
 // The prompt goes in on stdin, so long chats never hit command-line length limits.
@@ -104,6 +105,12 @@ function handle(req, res) {
   if (req.method === 'POST' && path === '/v1/computer') return computerRoute(req, res, fail);
   if (req.method === 'POST' && path.startsWith('/v1/blender')) return blenderRoute(req, res, fail, path);
   if (req.method === 'POST' && path.startsWith('/v1/voices')) return voicesRoute(req, res, fail, path);
+  if (req.method === 'POST' && path === '/v1/privacy/delete') { // "Delete all my data": imported voices and the app's web storage
+    return (async () => {
+      try { rmSync(VOICES_DIR, { recursive: true, force: true }); await PRIVACY?.wipe(); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }
+      catch (e) { fail(500, e.message); }
+    })();
+  }
   if (req.method === 'POST' && path === '/v1/update') {
     if (!UPDATE) return fail(404, 'Updates come with the Mosaic desktop app.');
     let body = ''; req.on('data', d => { body += d; if (body.length > 1e4) req.destroy(); });
@@ -229,7 +236,8 @@ function voicesRoute(req, res, fail, path) {
   });
 }
 
-export function startBridge({ port, token, workdir, staticDir, computer, update } = {}) {
+export function startBridge({ port, token, workdir, staticDir, computer, update, privacy } = {}) {
+  if (privacy) PRIVACY = privacy;
   if (computer) COMPUTER = computer;
   if (update) UPDATE = update;
   if (port) PORT = port;

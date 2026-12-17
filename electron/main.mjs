@@ -1,6 +1,6 @@
 // Mosaic desktop app: runs the bridge inside the app and opens Mosaic in a window,
 // so chats can use the Claude Code, Codex and Gemini CLI accounts signed in on this computer.
-import { app, BrowserWindow, shell, dialog } from 'electron';
+import { app, BrowserWindow, shell, dialog, session } from 'electron';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -46,8 +46,7 @@ function createUpdater() {
   autoUpdater.on('download-progress', p => { st.percent = Math.round(p.percent); });
   autoUpdater.on('update-downloaded', i => Object.assign(st, { state: 'ready', version: i.version, percent: 100 }));
   autoUpdater.on('error', e => Object.assign(st, { state: st.state === 'ready' ? 'ready' : 'error', error: String(e?.message || e).slice(0, 300) }));
-  setTimeout(check, 8000);
-  setInterval(check, 4 * 3600 * 1000);
+  // No automatic checks here: the page asks (start + every 4 h) only if you allowed it in Settings → Privacy.
   return {
     status: () => ({ ...st }),
     check,
@@ -83,7 +82,9 @@ else {
     const key = bridgeKey();
     try {
       const computer = createControl(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith(ORIGIN)));
-      await startBridge({ port: PORT, token: key, workdir: process.env.MOSAIC_WORKDIR || homedir(), staticDir: ROOT, computer, update: createUpdater() });
+      await startBridge({ port: PORT, token: key, workdir: process.env.MOSAIC_WORKDIR || homedir(), staticDir: ROOT, computer, update: createUpdater(),
+        // Delete all my data: everything the app's pages stored (Mosaic itself and websites in web cards).
+        privacy: { wipe: () => session.defaultSession.clearStorageData() } });
     } catch (e) {
       dialog.showErrorBox('Mosaic could not start', `Port ${PORT} is in use by another program.\n\n${e.message}`);
       return app.quit();

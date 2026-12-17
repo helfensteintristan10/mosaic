@@ -4,7 +4,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
 (async () => {
   const b = await chromium.launch(); const p = await b.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
   await p.route('https://api.openai.com/v1/chat/completions', async r => { await new Promise(x => setTimeout(x, 1200)); await r.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream', 'access-control-allow-origin': '*' }, body: sse('A fairly long answer that streams in slowly.') }); });
-  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload();
+  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.check('.g-terms'); await p.click('.g-none'); 
   await p.fill('.sheet [data-p="openai"] .key', 'sk-test'); await p.fill('.sheet .defmodel', 'gpt-test'); await p.click('.sheet .close');
   await p.click('[data-act="new-chat"]');
   const ta = p.locator('.card .composer textarea');

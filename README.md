@@ -103,6 +103,13 @@ A plugin is one JSON file. Everything is optional except `name`:
 
 Plugins are data, not code. They can't run scripts in Mosaic or read your keys. Their cards run in a sandbox, and their CSS can't load anything from the internet.
 
+## Privacy and legal
+
+- **First start:** a welcome screen shows the Terms of Service, Privacy Policy, third-party list and business information. You must tick that you accept them; Mosaic stores the version and the time (on your device). New versions are asked again.
+- **No cookies, no tracking, no analytics.** Optional connections (checking for newer AI models, checking for app updates) are **off until you allow them**, with "Allow" and "Only what's needed" equally easy.
+- **Settings → Privacy:** read the documents, see when you accepted, change the optional connections, see where to check AI-training settings at each AI service, **Export all my data**, **Delete all my data** (desktop: also imported voices and what websites in web cards stored).
+- The documents are in [`legal/`](legal/). **They are drafts that have not been reviewed by a lawyer**; [`legal/README.md`](legal/README.md) lists what must be checked before a public release.
+
 ## Limits worth knowing
 
 - **Keys live in `localStorage`.** Anyone who can run code in this page or use your browser profile can read them. Don't host it on a domain you share with untrusted scripts. Pin only HTML you trust: live cards run in a sandbox with no access to the app or your keys, but they can still make network requests.

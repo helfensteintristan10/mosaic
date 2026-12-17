@@ -39,7 +39,7 @@ function defaults() {
       agentsTalk: false, notify: false, readAloud: false, voiceProvider: 'openai', voiceModel: '', voiceLanguage: '', voiceCleanup: true, cleanupProvider: '', cleanupModel: '', dictionary: '', voiceAutoSend: false,
       computerUse: false, computerMode: 'ask', computerMaxSteps: 40,
       panel: false, panelTab: 'code', panelAgent: '', blenderMode: 'ask',
-      goalsToAgents: true, typingSound: 'off', typingVolume: 0.5, autoUpgrade: true, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
+      goalsToAgents: true, typingSound: 'off', typingVolume: 0.5, ttsEngine: 'system', ttsVoice: '', ttsRate: 1, ttsPitch: 1, ttsVolume: 1, piperVoice: '', piperSpeaker: 0, elevenVoice: '', elevenModel: 'eleven_multilingual_v2',
       // One click opens a new chat with this AI; click again for another copy.
       quickAgents: [{ label: 'GPT-6.3 Astra', provider: 'local', model: 'codex:gpt-6.3-astra' }, { label: 'Claude Code', provider: 'local', model: 'claude' }] },
     providers: {},  // id -> { key, base } overrides for built-ins
@@ -74,12 +74,14 @@ let saveTimer;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    if (wiped) return;
     try { localStorage.setItem(STORE, JSON.stringify(S)); }
     catch (e) { toast('Could not save: ' + e.message); }
   }, 250);
 }
 // Write a pending save at once when Mosaic closes or reloads, so the last change isn't lost.
-addEventListener('pagehide', () => { clearTimeout(saveTimer); try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} });
+function saveNow() { clearTimeout(saveTimer); if (wiped) return; try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} }
+addEventListener('pagehide', saveNow);
 
 const running = new Map(); // card id -> AbortController
 let selected = null, focusId = null;
@@ -778,7 +780,7 @@ async function modelCatalog(id) {
 // "codex:gpt-6.3-astra" → "6.3", "claude-opus-5-5" → "5.5": how the version appears in a button's name.
 const shownVersion = m => versionOf(m.split(/[:/]/).pop())?.version.join('.') || '\u0000';
 async function upgradeModels(asked = false) {
-  if (!S.settings.autoUpgrade && !asked) return;
+  if (!asked && (!consent().models || needsAcceptance())) return;
   const users = [ // everything that names a model: [provider, read, write]
     ...S.canvases.flatMap(cv => cv.cards.filter(c => c.type === 'chat' && !c.pinModel && c.model).map(c => [c.provider, () => c.model, m => { c.model = m; }])),
     ...S.settings.quickAgents.filter(q => q.model).map(q => [q.provider, () => q.model, m => { q.label = q.label.replace(shownVersion(q.model), shownVersion(m)); q.model = m; }]),
@@ -798,7 +800,6 @@ async function upgradeModels(asked = false) {
   save(); render();
   for (const [k, n] of changes) toast(`New model: ${k} (${n} place${n > 1 ? 's' : ''}).`);
 }
-setTimeout(upgradeModels, 5000);
 setInterval(upgradeModels, 6 * 3600 * 1000);
 
 // ---------- app updates (desktop app) ----------
@@ -821,10 +822,88 @@ async function pollUpdate(fromButton = false) {
     : `Mosaic ${esc(u.version)} is available. <button class="primary up-dl">Download</button> <button class="up-later">Later</button>`;
   bar.hidden = false;
   bar.querySelector('.up-later').onclick = () => { updateHidden = u.version; bar.hidden = true; };
-  const go = bar.querySelector('.up-go'); if (go) go.onclick = () => { clearTimeout(saveTimer); try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} bar.textContent = 'Restarting…'; updateApi('install'); };
+  const go = bar.querySelector('.up-go'); if (go) go.onclick = () => { saveNow(); bar.textContent = 'Restarting…'; updateApi('install'); };
   const dl = bar.querySelector('.up-dl'); if (dl) dl.onclick = () => window.open(u.page, '_blank', 'noopener');
 }
 if (providerCfg('local')?.key) { setTimeout(pollUpdate, 12000); setInterval(pollUpdate, 10 * 60 * 1000); }
+
+// ---------- privacy & legal ----------
+// Acceptance of the terms and the choices about optional connections are stored on this device only,
+// with the version and the time, and asked again whenever TERMS_VERSION changes.
+const TERMS_VERSION = '2026-12-17';
+const DOCS = { TERMS: 'Terms of Service', PRIVACY: 'Privacy Policy', 'THIRD-PARTIES': 'Third-party services', 'DATA-PROCESSING': 'For business customers' };
+const isDesktop = () => !!providerCfg('local')?.key;
+const consent = () => S.legal?.choices || {};
+const needsAcceptance = () => S.legal?.accepted?.version !== TERMS_VERSION;
+let wiped = false; // after "Delete all my data", nothing may be saved again
+async function docHtml(name) {
+  try {
+    const r = await fetch(`legal/${name}.md`); if (!r.ok) throw new Error();
+    // links between the documents become plain names (they are all listed in the same place)
+    return md((await r.text()).replace(/\[([^\]]+)\]\(([A-Z-]+)\.md\)/g, '**$1**'));
+  } catch { return '<p class="hint">Could not load this document. It is also in the legal folder of the Mosaic code on GitHub.</p>'; }
+}
+function setChoices(models, updates) {
+  S.legal = { ...S.legal, choices: { models: !!models, updates: !!updates, version: TERMS_VERSION, at: new Date().toISOString() } };
+  saveNow(); scheduleUpdateChecks(); // a consent record is saved at once, not a moment later
+}
+function openGate() {
+  const c = consent();
+  const sheet = openModal(`<h2>${S.legal?.accepted ? 'Our terms have changed' : 'Welcome to Mosaic'}</h2>
+    <div class="gate-points"><p><b>Your data stays on this device.</b> No account, no cookies, no tracking, no analytics. Mosaic has no server and never receives your chats or keys.</p>
+    <p><b>Chats go straight to the AI services you choose</b>, under their own terms. Mosaic never uses your data to train AI.</p></div>
+    ${Object.entries(DOCS).map(([k, l]) => `<details class="doc" data-doc="${k}"><summary>${l}</summary><div class="md doc-body"><p class="hint">Loading…</p></div></details>`).join('')}
+    <label class="gate-accept"><input type="checkbox" class="g-terms"> I have read and accept the <b>Terms of Service</b> and the <b>Privacy Policy</b> (version ${TERMS_VERSION}).</label>
+    <h3>Optional connections</h3>
+    <p class="hint">Mosaic works fully without these. You can change them any time in Settings → Privacy.</p>
+    <label class="gate-opt"><input type="checkbox" class="g-models" ${c.models ? 'checked' : ''}> <span><b>Check for newer AI models</b> (sends your IP address to OpenRouter and to your AI providers, every 6 hours; no chat content)</span></label>
+    ${isDesktop() ? `<label class="gate-opt"><input type="checkbox" class="g-updates" ${c.updates ? 'checked' : ''}> <span><b>Check for app updates</b> (sends your IP address and app version to GitHub, every 4 hours)</span></label>` : ''}
+    <p class="gate-err hint" style="color:#cf222e" hidden>Please accept the terms first: tick the box above.</p>
+    <div class="gate-btns"><button class="primary g-all">Allow optional connections</button><button class="primary g-none">Only what's needed</button><button class="g-save">Save my selection</button></div>`);
+  sheet.classList.add('gate');
+  sheet.querySelectorAll('details.doc').forEach(d => d.addEventListener('toggle', async () => { if (d.open && !d._loaded) { d._loaded = true; d.querySelector('.doc-body').innerHTML = await docHtml(d.dataset.doc); } }));
+  const done = (models, updates) => {
+    if (!sheet.querySelector('.g-terms').checked) { sheet.querySelector('.gate-err').hidden = false; sheet.querySelector('.g-terms').focus(); return; }
+    S.legal = { ...S.legal, accepted: { version: TERMS_VERSION, at: new Date().toISOString() } };
+    setChoices(models, updates);
+    closeModal(); afterGate();
+  };
+  sheet.querySelector('.g-all').onclick = () => done(true, isDesktop());
+  sheet.querySelector('.g-none').onclick = () => done(false, false);
+  sheet.querySelector('.g-save').onclick = () => done(sheet.querySelector('.g-models').checked, sheet.querySelector('.g-updates')?.checked);
+}
+function afterGate() {
+  if (!Object.values(S.providers).some(p => p.key) && !S.custom.length && !S.canvases.some(c => c.cards.length)) setTimeout(() => openSettings('providers'), 200);
+  scheduleUpdateChecks();
+  setTimeout(upgradeModels, 5000);
+}
+// App updates and model checks run only with consent (a button press asks once, which counts as asking).
+let updateTimer = 0;
+function scheduleUpdateChecks() {
+  clearInterval(updateTimer);
+  if (!isDesktop() || !consent().updates || needsAcceptance()) return;
+  setTimeout(() => updateApi('check'), 8000);
+  updateTimer = setInterval(() => updateApi('check'), 4 * 3600 * 1000);
+}
+function openDoc(name) {
+  const sheet = openModal(`<p><button class="doc-back">← Back to Settings</button></p><div class="md doc-body"><p class="hint">Loading…</p></div>`);
+  sheet.querySelector('.doc-back').onclick = () => openSettings('privacy');
+  docHtml(name).then(h => { sheet.querySelector('.doc-body').innerHTML = h; });
+}
+// Everything Mosaic stored, as one file: workspace, settings, keys, acceptance record and choices.
+function exportAll() {
+  download(`mosaic-all-my-data-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ ...S, exported: new Date().toISOString(), note: 'All data Mosaic stored on this device, including API keys. Keep this file private.' }, null, 2));
+}
+async function deleteAll() {
+  const desk = isDesktop();
+  if (!confirm(`Delete ALL your Mosaic data on this device?\n\nThis removes every canvas, chat, note, widget, goal, skill, plugin, setting, API key and your privacy choices${desk ? ', your imported voices, and what websites in web cards stored in the app' : ''}. It cannot be undone.\n\nTip: press "Export all my data" first if you want a copy.`)) return;
+  if (desk) { try { await bridgeFetch('/privacy/delete'); } catch (e) { if (!confirm(`Some files could not be deleted (${e.message}). Delete the rest anyway?`)) return; } }
+  wiped = true; clearTimeout(saveTimer);
+  try { localStorage.removeItem(STORE); sessionStorage.clear(); } catch {}
+  const key = desk && providerCfg('local').key;
+  history.replaceState(null, '', location.pathname + (key ? '#bridge=' + key : ''));
+  location.reload(); // start fresh: the welcome screen asks again (a change after # alone would not reload)
+}
 
 // ---------- monthly goals ----------
 let goalsMonth = monthKey();
@@ -1113,7 +1192,7 @@ function openMenu(x, y, items) {
 function closeMenu() { $('#menu').hidden = true; }
 document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) closeMenu(); });
 function openModal(html) { const m = $('#modal'), sh = m.querySelector('.sheet'); sh.className = 'sheet'; sh.onclick = sh.onchange = null; sh.innerHTML = html; m.hidden = false; return sh; }
-function closeModal() { $('#modal').hidden = true; }
+function closeModal() { if (needsAcceptance() && !wiped) return openGate(); $('#modal').hidden = true; }
 $('#modal').addEventListener('pointerdown', e => { if (e.target.id === 'modal') closeModal(); });
 function ask(label, value = '') {
   return new Promise(done => {
@@ -1140,7 +1219,7 @@ let settingsTab = 'providers';
 function openSettings(tab) {
   if (tab) settingsTab = tab;
   const st = S.settings;
-  const tabs = [['providers', 'Providers'], ['appearance', 'Appearance'], ['skills', 'Skills'], ['plugins', 'Plugins'], ['voice', 'Voice'], ['flows', 'Flows & agents'], ['computer', 'Computer'], ['data', 'Data']];
+  const tabs = [['providers', 'Providers'], ['appearance', 'Appearance'], ['skills', 'Skills'], ['plugins', 'Plugins'], ['voice', 'Voice'], ['flows', 'Flows & agents'], ['computer', 'Computer'], ['data', 'Data'], ['privacy', 'Privacy']];
   let body = '';
   if (settingsTab === 'providers') {
     body = `<p class="hint">Keys stay in this browser (localStorage) and go only to the provider you call. One OpenRouter key alone unlocks hundreds of models (GPT, Claude, Gemini, Grok, Llama, DeepSeek…).</p>
@@ -1156,8 +1235,8 @@ function openSettings(tab) {
       <div class="row"><label>Provider</label><select class="defprov">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === st.defaultProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
       <div class="row"><label>Model</label><input class="defmodel" value="${esc(st.defaultModel)}" placeholder="e.g. claude-sonnet-5-5"></div>
       <h3>New models</h3>
-      <div class="row"><label>Switch to newer models automatically</label><span><input type="checkbox" class="chk" data-k="autoUpgrade" ${st.autoUpgrade ? 'checked' : ''}> <button class="upg-now">Check now</button></span></div>
-      <p class="hint">When a newer version of a model you use comes out (e.g. gpt-6.3-astra → gpt-6.4-astra), your chats, quick agents and default model move to it. Mosaic checks when it starts and every 6 hours, using your providers' model lists and OpenRouter's public list. Only the version changes: "mini", "preview" or dated models are never picked. To keep a chat on its model, tick <b>Keep this model</b> in its ⚙.</p>`;
+      <div class="row"><label>Switch to newer models automatically</label><span><input type="checkbox" class="consent-models" ${consent().models ? 'checked' : ''}> <button class="upg-now">Check now</button></span></div>
+      <p class="hint">When a newer version of a model you use comes out (e.g. gpt-6.3-astra → gpt-6.4-astra), your chats, quick agents and default model move to it. Mosaic checks when it starts and every 6 hours, using your providers' model lists and OpenRouter's public list (this sends your IP address to them; see Settings → Privacy). Only the version changes: "mini", "preview" or dated models are never picked. To keep a chat on its model, tick <b>Keep this model</b> in its ⚙.</p>`;
   } else if (settingsTab === 'appearance') {
     body = `<h3>Theme</h3><div class="swatches">${Object.entries(THEMES).map(([k, t]) => `<button data-theme="${k}" class="${k === st.theme ? 'on' : ''}" style="background:${t.bg};color:${t.text};box-shadow: inset 0 -14px 0 ${t.accent}">${k}</button>`).join('')}</div>
       <div class="row"><label>Accent colour</label><span><input type="color" class="accent" value="${st.accent || THEMES[st.theme].accent}"> <button class="accent-reset">Theme default</button></span></div>
@@ -1256,12 +1335,32 @@ function openSettings(tab) {
       <div class="row"><label>Before each click or key</label><select class="cumode"><option value="ask" ${st.computerMode !== 'auto' ? 'selected' : ''}>Ask me (Allow · Allow all · Stop)</option><option value="auto" ${st.computerMode === 'auto' ? 'selected' : ''}>Don't ask</option></select></div>
       <div class="row"><label>Max steps per message</label><input type="number" min="1" max="500" class="num" data-k="computerMaxSteps" value="${st.computerMaxSteps}"></div>
       <p class="hint">Mac: allow Mosaic in System Settings → Privacy &amp; Security → <b>Screen Recording</b> and <b>Accessibility</b>. Linux: needs an X11 session (not Wayland). Only the main screen is used.</p>`;
+  } else if (settingsTab === 'privacy') {
+    const acc = S.legal?.accepted, ch = consent(), when = iso => iso ? new Date(iso).toLocaleString() : '';
+    body = `<p class="hint">Mosaic has no account and no server: everything below is stored only on this device. No cookies, no tracking, no analytics.</p>
+      <h3>Documents</h3>
+      <p>${Object.entries(DOCS).map(([k, l]) => `<button data-doc-open="${k}">${l}</button>`).join(' ')}</p>
+      <p class="hint">${acc ? `You accepted the Terms of Service and Privacy Policy version <b>${esc(acc.version)}</b> on ${esc(when(acc.at))}.` : 'You have not accepted the terms yet.'}</p>
+      <h3>Optional connections</h3>
+      <div class="row"><label>Check for newer AI models</label><span><input type="checkbox" class="consent-models" ${ch.models ? 'checked' : ''}> <span class="hint">sends your IP address to OpenRouter and your AI providers every 6 hours; no chat content</span></span></div>
+      ${isDesktop() ? `<div class="row"><label>Check for app updates</label><span><input type="checkbox" class="consent-updates" ${ch.updates ? 'checked' : ''}> <span class="hint">sends your IP address and app version to GitHub every 4 hours</span></span></div>` : ''}
+      <p class="hint">${ch.at ? `Last changed ${esc(when(ch.at))}.` : ''} Everything else only connects when you use it (a chat, a weather widget, a web card). The full list: <b>Third-party services</b> above.</p>
+      <h3>AI training</h3>
+      <p class="hint">Mosaic never uses your data to train AI and never sends it anywhere for that. The AI services you connect decide this under their own terms, and for some it depends on your account settings there. Check these before you send personal data:</p>
+      <ul class="hint"><li>ChatGPT / Codex subscription: <a href="https://chatgpt.com/#settings/DataControls" target="_blank" rel="noopener">ChatGPT → Settings → Data controls</a></li>
+      <li>Claude / Claude Code subscription: <a href="https://claude.ai/settings/data-privacy-controls" target="_blank" rel="noopener">Claude → Settings → Privacy</a></li>
+      <li>Gemini: <a href="https://myactivity.google.com/product/gemini" target="_blank" rel="noopener">Gemini Apps Activity</a></li>
+      <li>API keys (OpenAI, Anthropic, Google, OpenRouter, ElevenLabs, …): see each company's API data policy.</li></ul>
+      <h3>Your data</h3>
+      <p><button class="p-export">⬇ Export all my data</button> <span class="hint">one file with everything Mosaic stored, including API keys${isDesktop() ? '. Imported voices stay in ~/.mosaic/voices.' : '.'}</span></p>
+      <p><button class="p-delete danger">Delete all my data</button> <span class="hint">removes everything from this device, for good${isDesktop() ? ', including imported voices and what websites in web cards stored' : '. Websites you opened in web cards may keep their own cookies: clear them in your browser\'s site settings.'}</span></p>
+      <p class="hint">Data you already sent to an AI service is kept under that service's rules; ask the service to delete it.</p>`;
   } else if (settingsTab === 'data') {
     body = `<h3>Updates</h3><p class="up-status hint">Updates come with the Mosaic desktop app. The web version always loads the newest files.</p><p><button class="up-check">Check for updates</button></p>
       <h3>Your data</h3><p class="hint">Everything lives in this browser. Back it up or move it to another computer as one file.</p>
       <p><button class="exp">⬇ Export workspace (without keys)</button> <button class="exp-keys">⬇ Export with keys</button></p>
       <p><label><button class="imp-btn">⬆ Import workspace…</button><input type="file" class="imp" accept=".json,application/json" hidden></label></p>
-      <p><button class="reset" style="color:#ff7b7b">Reset everything</button></p>`;
+      <p><button class="reset danger">Delete all my data…</button> <span class="hint">(also in Settings → Privacy)</span></p>`;
   }
   const sheet = openModal(`<h2>Settings</h2><div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === settingsTab ? 'on' : ''}">${l}</button>`).join('')}<span class="spacer"></span><button class="close">✕ Close</button></div>${body}`);
   sheet.querySelector('.close').onclick = closeModal;
@@ -1292,6 +1391,11 @@ function openSettings(tab) {
   on('.font', 'onchange', e => { st.font = e.target.value; persist(); });
   on('.cumode', 'onchange', e => { st.computerMode = e.target.value; save(); });
   on('.upg-now', 'onclick', () => upgradeModels(true));
+  on('.consent-models', 'onchange', e => setChoices(e.target.checked, consent().updates));
+  on('.consent-updates', 'onchange', e => setChoices(consent().models, e.target.checked));
+  on('.p-export', 'onclick', exportAll);
+  on('.p-delete', 'onclick', deleteAll);
+  $$('[data-doc-open]', sheet).forEach(b => b.onclick = () => openDoc(b.dataset.docOpen));
   on('.tsound', 'onchange', e => { st.typingSound = e.target.value; save(); if (e.target.value !== 'off') playKey(e.target.value, st.typingVolume); });
   on('.tts-engine', 'onchange', e => { st.ttsEngine = e.target.value; save(); openSettings('voice'); });
   on('.tts-voice', 'onchange', e => { st.ttsVoice = e.target.value; save(); });
@@ -1421,7 +1525,7 @@ function openSettings(tab) {
       save(); applyAppearance(); render(); closeModal(); toast('Workspace imported.');
     }).catch(err => toast('Import failed: ' + err.message));
   });
-  on('.reset', 'onclick', () => { if (confirm('Delete every canvas, chat, note, setting and key in this browser?')) { localStorage.removeItem(STORE); S = defaults(); save(); applyAppearance(); render(); closeModal(); } });
+  on('.reset', 'onclick', deleteAll);
 }
 async function testProvider(cfg) {
   if (!cfg.key && !cfg.noKey) return toast(`Add a key for ${cfg.label} first.`);
@@ -1692,4 +1796,4 @@ document.addEventListener('keydown', e => {
 applyAppearance();
 render();
 checkScheduled();
-if (!Object.values(S.providers).some(p => p.key) && !S.custom.length && !S.canvases.some(c => c.cards.length)) setTimeout(() => openSettings('providers'), 300);
+if (needsAcceptance()) openGate(); else afterGate();

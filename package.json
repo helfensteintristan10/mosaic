@@ -51,7 +51,8 @@
       "voices.mjs",
       "blender/**",
       "electron/**",
-      "package.json"
+      "package.json",
+      "legal/**"
     ],
     "publish": [
       {

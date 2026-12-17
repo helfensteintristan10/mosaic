@@ -9,7 +9,7 @@ const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!
     const reply = body.messages[0].content.startsWith('You build small widgets') ? 'Sure:\n```html\n<div id="x">Water: 0/8</div><button onclick="x.textContent=\'Water: 1/8\'">+</button>\n```' : last.includes('login') ? 'Here is the fix\n```js\nfunction login(){}\n```' : 'Here is a palette: #fff #000 and a logo idea';
     await r.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream', 'access-control-allow-origin': '*' }, body: sse(reply) });
   });
-  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload();
+  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.check('.g-terms'); await p.click('.g-none'); 
   await p.fill('.sheet [data-p="openai"] .key', 'sk-test'); await p.fill('.sheet .defmodel', 'gpt-test'); await p.click('.sheet .close');
   const send = async (i, text) => { const t = p.locator('.card.type-chat').nth(i).locator('.composer textarea'); await t.fill(text); await t.press('Enter'); };
   // three chats + a live card

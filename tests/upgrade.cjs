@@ -7,7 +7,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   let catalog = ['openai/gpt-6.3-astra', 'anthropic/claude-opus-5.5'];
   await p.route('https://openrouter.ai/api/v1/models', r => r.fulfill(json({ data: catalog.map(id => ({ id })) })));
   await p.route('https://api.openai.com/v1/models', r => r.fulfill(json({ data: ['gpt-6.3-astra', 'gpt-6.4-astra', 'gpt-6.4-astra-mini', 'gpt-6.2-sol'].map(id => ({ id })) })));
-  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload();
+  await p.goto(process.env.BASE + '/'); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.check('.g-terms'); await p.click('.g-none'); 
   await p.fill('.sheet [data-p="openai"] .key', 'sk-test'); await p.fill('.sheet .defmodel', 'gpt-6.3-astra');
   await p.click('.sheet .close');
   await p.click('[data-act="new-chat"]'); await p.click('[data-act="new-chat"]');
