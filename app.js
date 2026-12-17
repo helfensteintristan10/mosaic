@@ -801,6 +801,31 @@ async function upgradeModels(asked = false) {
 setTimeout(upgradeModels, 5000);
 setInterval(upgradeModels, 6 * 3600 * 1000);
 
+// ---------- app updates (desktop app) ----------
+// The app checks GitHub for new versions itself; this shows a bar when one is ready, and the status in Settings → Data.
+const updateApi = async action => { try { return await (await bridgeFetch('/update', { action })).json(); } catch { return null; } };
+let updateHidden = null; // the version you pressed "Later" for, this session
+const UPDATE_TEXT = {
+  idle: 'Not checked yet.', checking: 'Checking for updates…', latest: 'You have the newest version.',
+  downloading: u => `Downloading Mosaic ${u.version}… ${u.percent}%`, ready: u => `Mosaic ${u.version} is downloaded and ready.`,
+  available: u => `Mosaic ${u.version} is available.`, error: u => `Could not check for updates: ${u.error}`,
+};
+async function pollUpdate(fromButton = false) {
+  const u = await updateApi('status');
+  const box = $('#modal:not([hidden]) .up-status');
+  if (box && u) { const t = UPDATE_TEXT[u.state]; box.textContent = `You have Mosaic ${u.current}. ${typeof t === 'function' ? t(u) : t || ''}`; }
+  if (!u || !(u.state === 'ready' || u.state === 'available') || updateHidden === u.version) { if (!fromButton) $('#update-bar').hidden = true; return; }
+  const bar = $('#update-bar');
+  bar.innerHTML = u.state === 'ready'
+    ? `Mosaic ${esc(u.version)} is ready. <button class="primary up-go">Restart to update</button> <button class="up-later">Later</button>`
+    : `Mosaic ${esc(u.version)} is available. <button class="primary up-dl">Download</button> <button class="up-later">Later</button>`;
+  bar.hidden = false;
+  bar.querySelector('.up-later').onclick = () => { updateHidden = u.version; bar.hidden = true; };
+  const go = bar.querySelector('.up-go'); if (go) go.onclick = () => { clearTimeout(saveTimer); try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} bar.textContent = 'Restarting…'; updateApi('install'); };
+  const dl = bar.querySelector('.up-dl'); if (dl) dl.onclick = () => window.open(u.page, '_blank', 'noopener');
+}
+if (providerCfg('local')?.key) { setTimeout(pollUpdate, 12000); setInterval(pollUpdate, 10 * 60 * 1000); }
+
 // ---------- monthly goals ----------
 let goalsMonth = monthKey();
 function openGoals(month = goalsMonth) {
@@ -1232,7 +1257,8 @@ function openSettings(tab) {
       <div class="row"><label>Max steps per message</label><input type="number" min="1" max="500" class="num" data-k="computerMaxSteps" value="${st.computerMaxSteps}"></div>
       <p class="hint">Mac: allow Mosaic in System Settings → Privacy &amp; Security → <b>Screen Recording</b> and <b>Accessibility</b>. Linux: needs an X11 session (not Wayland). Only the main screen is used.</p>`;
   } else if (settingsTab === 'data') {
-    body = `<p class="hint">Everything lives in this browser. Back it up or move it to another computer as one file.</p>
+    body = `<h3>Updates</h3><p class="up-status hint">Updates come with the Mosaic desktop app. The web version always loads the newest files.</p><p><button class="up-check">Check for updates</button></p>
+      <h3>Your data</h3><p class="hint">Everything lives in this browser. Back it up or move it to another computer as one file.</p>
       <p><button class="exp">⬇ Export workspace (without keys)</button> <button class="exp-keys">⬇ Export with keys</button></p>
       <p><label><button class="imp-btn">⬆ Import workspace…</button><input type="file" class="imp" accept=".json,application/json" hidden></label></p>
       <p><button class="reset" style="color:#ff7b7b">Reset everything</button></p>`;
@@ -1378,6 +1404,8 @@ function openSettings(tab) {
     if (!withKeys) { for (const p of Object.values(data.providers)) delete p.key; for (const p of data.custom) delete p.key; }
     download(`mosaic-workspace-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 2));
   };
+  on('.up-check', 'onclick', async () => { await updateApi('check'); setTimeout(() => pollUpdate(true), 2500); });
+  if (sheet.querySelector('.up-status')) pollUpdate();
   on('.exp', 'onclick', () => exportWs(false));
   on('.exp-keys', 'onclick', () => { if (confirm('This file will contain your API keys in plain text. Keep it private. Continue?')) exportWs(true); });
   on('.imp-btn', 'onclick', () => sheet.querySelector('.imp').click());

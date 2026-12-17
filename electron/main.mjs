@@ -9,6 +9,8 @@ import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startBridge } from '../bridge.mjs';
 import { createControl } from './control.mjs';
+import updaterPkg from 'electron-updater';
+const { autoUpdater } = updaterPkg;
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 43170; // fixed: the page's saved data is tied to its address, so it must not change between runs
@@ -26,6 +28,31 @@ function fixPath() {
     } catch {}
   }
   process.env.PATH = [...extra, process.env.PATH].join(delimiter);
+}
+
+// Updates from the GitHub releases. Windows and Linux (AppImage) download in the background and install
+// on restart; a Mac only installs signed apps, so there Mosaic offers the download instead.
+const RELEASES = 'https://github.com/helfensteintristan10/mosaic/releases/latest';
+function createUpdater() {
+  const canInstall = process.platform !== 'darwin' && (process.platform !== 'linux' || !!process.env.APPIMAGE);
+  const st = { state: 'idle', current: app.getVersion(), version: null, percent: 0, error: null, canInstall, page: RELEASES };
+  const check = () => { if (app.isPackaged || process.env.MOSAIC_UPDATE_TEST) autoUpdater.checkForUpdates().catch(e => Object.assign(st, { state: 'error', error: e.message })); };
+  autoUpdater.autoDownload = canInstall;
+  autoUpdater.autoInstallOnAppQuit = true;
+  if (process.env.MOSAIC_UPDATE_TEST) autoUpdater.forceDevUpdateConfig = true; // tests: dev-app-update.yml points at a local server
+  autoUpdater.on('checking-for-update', () => { if (st.state !== 'ready') st.state = 'checking'; });
+  autoUpdater.on('update-not-available', () => { if (st.state !== 'ready') st.state = 'latest'; });
+  autoUpdater.on('update-available', i => Object.assign(st, { state: canInstall ? 'downloading' : 'available', version: i.version, error: null }));
+  autoUpdater.on('download-progress', p => { st.percent = Math.round(p.percent); });
+  autoUpdater.on('update-downloaded', i => Object.assign(st, { state: 'ready', version: i.version, percent: 100 }));
+  autoUpdater.on('error', e => Object.assign(st, { state: st.state === 'ready' ? 'ready' : 'error', error: String(e?.message || e).slice(0, 300) }));
+  setTimeout(check, 8000);
+  setInterval(check, 4 * 3600 * 1000);
+  return {
+    status: () => ({ ...st }),
+    check,
+    install: () => { if (st.state === 'ready') setImmediate(() => autoUpdater.quitAndInstall()); },
+  };
 }
 
 function bridgeKey() {
@@ -56,7 +83,7 @@ else {
     const key = bridgeKey();
     try {
       const computer = createControl(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith(ORIGIN)));
-      await startBridge({ port: PORT, token: key, workdir: process.env.MOSAIC_WORKDIR || homedir(), staticDir: ROOT, computer });
+      await startBridge({ port: PORT, token: key, workdir: process.env.MOSAIC_WORKDIR || homedir(), staticDir: ROOT, computer, update: createUpdater() });
     } catch (e) {
       dialog.showErrorBox('Mosaic could not start', `Port ${PORT} is in use by another program.\n\n${e.message}`);
       return app.quit();

@@ -22,6 +22,7 @@ let PORT = Number(process.env.MOSAIC_PORT) || 4317;
 let TOKEN = process.env.MOSAIC_TOKEN || randomBytes(18).toString('base64url');
 let WORKDIR = process.env.MOSAIC_WORKDIR || process.cwd();
 let STATIC = null; // the desktop app also serves Mosaic's own files from here
+let UPDATE = null; // the desktop app's updater ({ status, check, install }); the plain bridge has none
 let COMPUTER = null; // the desktop app's computer control ({ act, end }); the plain bridge has none
 const APP_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/providers.js': 'providers.js', '/markdown.js': 'markdown.js', '/style.css': 'style.css', '/voice.js': 'voice.js', '/team.js': 'team.js', '/plugins.js': 'plugins.js', '/extras.js': 'extras.js', '/computer.mjs': 'computer.mjs', '/computer-loop.js': 'computer-loop.js', '/workbench.js': 'workbench.js', '/widgets.js': 'widgets.js', '/organize.js': 'organize.js', '/sounds.js': 'sounds.js', '/models.js': 'models.js' };
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css' };
@@ -103,6 +104,15 @@ function handle(req, res) {
   if (req.method === 'POST' && path === '/v1/computer') return computerRoute(req, res, fail);
   if (req.method === 'POST' && path.startsWith('/v1/blender')) return blenderRoute(req, res, fail, path);
   if (req.method === 'POST' && path.startsWith('/v1/voices')) return voicesRoute(req, res, fail, path);
+  if (req.method === 'POST' && path === '/v1/update') {
+    if (!UPDATE) return fail(404, 'Updates come with the Mosaic desktop app.');
+    let body = ''; req.on('data', d => { body += d; if (body.length > 1e4) req.destroy(); });
+    return req.on('end', () => {
+      let action; try { ({ action } = JSON.parse(body || '{}')); } catch { return fail(400, 'Bad request'); }
+      if (action === 'install') UPDATE.install(); else if (action === 'check') UPDATE.check();
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(UPDATE.status()));
+    });
+  }
   if (req.method !== 'POST' || path !== '/v1/chat/completions') return fail(404, 'Not found');
 
   let body = '';
@@ -219,8 +229,9 @@ function voicesRoute(req, res, fail, path) {
   });
 }
 
-export function startBridge({ port, token, workdir, staticDir, computer } = {}) {
+export function startBridge({ port, token, workdir, staticDir, computer, update } = {}) {
   if (computer) COMPUTER = computer;
+  if (update) UPDATE = update;
   if (port) PORT = port;
   if (token) TOKEN = token;
   if (workdir) WORKDIR = workdir;

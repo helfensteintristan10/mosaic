@@ -80,6 +80,7 @@ Your usage counts against your plan's normal limits. The bridge only listens on 
 | **Find** | Ctrl+K searches every card, every chat's text, canvases and actions. |
 | **Undo delete** | Ctrl+Z brings back deleted cards (the last 30). |
 | **Customise** | 8 themes, your own accent colour, font, text size, corner roundness, card opacity and glass blur, an image/video/gradient wallpaper, dot grid, compact headers, canvas-only mode (Ctrl+\\) and **custom CSS** for anything else. |
+| **Updates** | The desktop app checks GitHub for a new version at start and every 4 hours. On Windows and Linux (AppImage) it downloads it in the background and a bar offers **Restart to update**; on a Mac (which only installs signed apps) and for the .deb package, the bar offers **Download** instead. Settings → Data shows your version and has **Check for updates**. The web version always loads the newest files. Needs the repository (or its releases) to be public. |
 | **Data** | Saved in your browser automatically. Export or import the whole workspace as JSON (with or without keys). |
 
 Shortcuts: `N` new chat · `Ctrl+M` voice typing · `F` focus · `Del` delete selected · `Ctrl+K` find · `Ctrl+,` settings · `Ctrl+Z` restore · `Esc` close.
