@@ -188,7 +188,7 @@ function render() {
   // Live cards and web pages whose content is unchanged stay in place, so they don't reload.
   for (const el of [...host.children, ...layer.children]) {
     const c = cards.find(k => k.id === el.dataset.id);
-    if (c && el._sig && el._sig === cardSig(c) && el.parentNode === (c.id === focusId ? layer : host)) keep.set(c.id, el); else el.remove();
+    if (c && el._sig && el._card === c && el._sig === cardSig(c) && el.parentNode === (c.id === focusId ? layer : host)) keep.set(c.id, el); else el.remove();
   }
   for (const c of cards) {
     const el = keep.get(c.id);
@@ -281,7 +281,7 @@ function cardEl(c) {
   el.className = `card type-${c.type}` + (c.id === selected ? ' selected' : '') + (running.has(c.id) ? ' busy' : '');
   el.dataset.id = c.id;
   Object.assign(el.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px', zIndex: c.z || '' });
-  el._sig = cardSig(c);
+  el._sig = cardSig(c); el._card = c;
   let extra = '';
   if (c.type === 'chat') {
     extra = `<select class="prov" title="AI provider">${providerList().map(p => `<option value="${esc(p.id)}" ${p.id === c.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select>
@@ -316,7 +316,7 @@ function fillBody(el, c) {
       </div>` : ''}
       ${S.scheduled.filter(x => x.card === c.id).map(x => `<div class="sched">⏰ ${new Date(x.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}: ${esc(x.text.slice(0, 60))}${x.text.length > 60 ? '…' : ''} <button data-x="${x.id}">Cancel</button></div>`).join('')}
       <div class="msgs" aria-live="polite"></div>
-      <form class="composer"><textarea rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card">${esc(c.draft || '')}</textarea>
+      <form class="composer"><textarea class="prompt" rows="1" placeholder="Ask ${esc(providerCfg(c.provider)?.label || 'AI')}…  /skill  @card">${esc(c.draft || '')}</textarea>
       <button type="button" class="later" title="Send later" aria-label="Send later">⏰</button>
       <button type="button" class="mic ${dictation?.card === c ? 'rec' : ''}" title="Voice typing (Ctrl+M)" aria-label="Voice typing">${dictation?.card === c ? '⏺' : '🎙'}</button>
       ${running.has(c.id) ? '<button type="button" class="stop">■ Stop</button>' : '<button class="send">Send</button>'}</form>`;
@@ -459,7 +459,7 @@ function bindBody(el, c) {
     const at = parseWhen(when);
     if (!at) return toast('I didn\'t understand that time. Try 30m, 2h or 14:30.');
     S.scheduled.push({ id: uid(), card: c.id, text: t, at });
-    ta.value = ''; save(); rerenderCard(c);
+    ta.value = ''; c.draft = ''; save(); rerenderCard(c);
     toast(`Scheduled for ${new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}. Mosaic must be open then.`);
   };
   $$('.sched [data-x]', el).forEach(b => b.onclick = () => { S.scheduled = S.scheduled.filter(x => x.id !== b.dataset.x); save(); rerenderCard(c); });
@@ -1003,7 +1003,7 @@ vp.addEventListener('wheel', e => {
   const dx = e.deltaX * unit, dy = e.deltaY * unit;
   // Pinch (Ctrl+wheel) and the mouse wheel zoom; a sideways trackpad swipe or Shift+wheel pans.
   if (e.shiftKey && !e.ctrlKey) { canvas().view.x -= dy || dx; applyView(); save(); }
-  else if (e.ctrlKey || Math.abs(dy) >= Math.abs(dx)) zoomAt(Math.exp(-Math.max(-120, Math.min(120, dy)) * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY);
+  else if (e.ctrlKey || Math.abs(dy) >= Math.abs(dx)) zoomAt(Math.exp(-Math.max(-120, Math.min(120, dy)) * (e.ctrlKey && Math.abs(dy) < 50 ? 0.01 : 0.0015)), e.clientX, e.clientY);
   else { canvas().view.x -= dx; applyView(); save(); }
 }, { passive: false });
 vp.addEventListener('contextmenu', e => {
